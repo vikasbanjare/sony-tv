@@ -14,7 +14,7 @@ Drawn from a photo of *your* cat. Works on any Android TV or Google TV.
 <table>
 <tr>
 <td width="33%" valign="top"><b>🐈 Just the cat</b><br>Keep your TV exactly as it is. She walks along the bottom of your home screen. One command on, one command off.</td>
-<td width="33%" valign="top"><b>🕰️ Or the whole home screen</b><br>A big glowing clock she lives on, a sky that follows the real sun and weather, your apps, nothing else.</td>
+<td width="33%" valign="top"><b>🕰️ Or the whole home screen</b><br>A big clock she lives on, a full-screen photo wallpaper, your apps in a glass dock, nothing else.</td>
 <td width="33%" valign="top"><b>📸 Your own cat</b><br>Drop in a photo and she's drawn in your cat's colours and pattern, with her name in the greeting.</td>
 </tr>
 </table>
@@ -62,8 +62,8 @@ What you get:
 
 - **The clock she lives on.** She reads the shape of each digit: she balances on the point of a 1, drapes over a 0 or an 8 with her legs hanging down, hangs from the slope of a 4 by one paw, lies along the bar of a 5 or 7. When the minute changes under her, she's on the new digit.
 - **She jumps down to your apps** and hops along them, and comes to the one you move to.
-- **A sky that follows the real sun**, the moon in its real phase, and live weather once you set your city. Festival days get lamps, colours or snow.
-- **The background takes the colour of the app you're on.** So does the light on her back.
+- **Photo wallpapers and a glass dock**, in the Apple TV style: a new photo every five minutes (or your own, see `mycat/README.md`), with the apps on frosted glass that shows the picture behind it.
+- **The day at a glance**: sunrise, sunset or the moon's real phase under the greeting, and live weather once you set your city.
 - **Your apps, your HDMI inputs, Settings.** Hold OK on an app to move, replace or remove it.
 
 Your name and city (latitude,longitude; this is Mumbai):

@@ -84,6 +84,7 @@ final class ClockCat extends SurfaceView implements SurfaceHolder.Callback {
     // Layout, from the text size: the cat's room above the digits, the glow's room around them.
     private float size, catH, headroom, pad, base, capTop;
     private int accent = Alive.NEUTRAL;
+    private boolean onPhoto;
 
     // The time as drawn, the one before (for the roll), and their cached digits.
     private String shown = "", before = "";
@@ -260,6 +261,16 @@ final class ClockCat extends SurfaceView implements SurfaceHolder.Callback {
     @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) {}
     @Override public void surfaceDestroyed(SurfaceHolder h) { surfaceReady = false; end(); } // starts again with the surface
 
+    // Over a photo the digits cast a soft dark shadow, so they read on any picture.
+    void setOnPhoto(boolean on) {
+        synchronized (lock) {
+            if (onPhoto == on) return;
+            onPhoto = on;
+            now = null;
+            prev = null;
+        }
+    }
+
     void setAccent(int color) {
         synchronized (lock) {
             if (accent == color) return;
@@ -350,7 +361,7 @@ final class ClockCat extends SurfaceView implements SurfaceHolder.Callback {
         Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
         text.setShader(digitShader());
-        text.setShadowLayer(size * 0.22f, 0, size * 0.025f, Alive.fade(accent | 0xFF000000, 0.45f));
+        text.setShadowLayer(size * (onPhoto ? 0.16f : 0.22f), 0, size * 0.025f, onPhoto ? 0x80000000 : Alive.fade(accent | 0xFF000000, 0.45f));
         for (int i = 0; i < s.length(); i++)
             if (s.charAt(i) != ':') c.drawText(s, i, i + 1, at[i], base, text);
         text.setShader(null);
@@ -536,7 +547,8 @@ final class ClockCat extends SurfaceView implements SurfaceHolder.Callback {
             for (int j = 0; j < n; j++) {
                 if (back[j] != -2 || at[j] == null) continue;
                 float gap = Math.max(0, Math.max(at[j][0] - at[i][1], at[i][0] - at[j][1]));
-                if (gap < catH * 2.6f && Math.abs(at[j][2] - at[i][2]) < catH * 3.4f) {
+                // a cat clears several times her own height, so the clock and the dock are one leap apart
+                if (gap < catH * 2.6f && Math.abs(at[j][2] - at[i][2]) < catH * 8f) {
                     back[j] = i;
                     queue[tail++] = j;
                 }

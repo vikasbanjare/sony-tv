@@ -17,9 +17,13 @@ Then run `sh install.sh <TV_IP>` or `sh cat.sh <TV_IP>` again: both read `cat.js
 
 `cat.jpg` and `cat.json` are yours; git ignores them, so they stay out of the repo when you share it.
 
-## Your own wallpaper (optional)
+## Your own wallpapers (optional)
 
-Drop an image at `mycat/wallpaper.jpg` and it becomes the home-screen wallpaper (any JPG; a 16:9
-photo looks best). `install.sh` pushes it to the TV. Without one, the home screen uses the
-built-in Apple-style gradients, which drift and change mood every few minutes. Like `cat.jpg`,
-`wallpaper.jpg` is git-ignored, so it stays out of the repo when you share it.
+Put your pictures in `mycat/wallpapers/` (JPG, PNG or WebP; 16:9 photos at 1920x1080 or bigger look
+best), then run `sh install.sh <TV_IP>` again. The home screen shows yours, a new one every five
+minutes, instead of the nature photos that come with the app. One picture works too: it just stays.
+
+To go back to the built-in photos, empty the folder and run
+`adb shell rm -r /sdcard/Android/data/com.ansub.tvhome/files/wallpapers`.
+
+Like `cat.jpg`, your wallpapers are git-ignored, so they stay out of the repo when you share it.

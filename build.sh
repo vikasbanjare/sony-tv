@@ -33,13 +33,16 @@ KS=${KEYSTORE:-key.jks}; PASS=${KEYSTORE_PASS:-tvhome123}
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass "$PASS" -keypass "$PASS" -alias tvhome \
   -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=tvhome" >/dev/null 2>&1
 
-# build <name> <manifest> <java files...>   (RES=<dir> adds compiled resources)
+# build <name> <manifest> <java files...>   (RES=<dir> adds compiled resources, ASSETS=<dir> adds files)
 build() {
   name=$1; manifest=$2; shift 2
   w=out/$name; rm -rf "$w"; mkdir -p "$w/classes" "$w/dex"
   res=
   if [ -n "$RES" ]; then "$BT/aapt2" compile --dir "$RES" -o "$w/res.zip"; res=$w/res.zip; fi
-  "$BT/aapt2" link -o "$w/base.apk" -I "$JAR" --manifest "$manifest" --min-sdk-version 21 --target-sdk-version 34 $res
+  assets=
+  if [ -n "$ASSETS" ]; then assets="-A $ASSETS"; fi
+  # shellcheck disable=SC2086 # $assets is two words on purpose
+  "$BT/aapt2" link -o "$w/base.apk" -I "$JAR" --manifest "$manifest" --min-sdk-version 21 --target-sdk-version 34 $assets $res
   # shellcheck disable=SC2068 # javac and d8 want one argument per file, so the list is split on purpose
   javac -nowarn -Xlint:-options -encoding UTF-8 -source 1.8 -target 1.8 -bootclasspath "$JAR:$BT/core-lambda-stubs.jar" \
     -d "$w/classes" $@
@@ -52,8 +55,8 @@ build() {
 }
 
 S=src/com/ansub/tvhome
-# The home screen: everything except the overlay's own classes.
-build tvhome AndroidManifest.xml $(find src out/gen -name "*.java" | grep -v -E '(Pet(Service|Activity|Boot)|Skip(Service|Activity|Helper)|Adb)\.java')
+# The home screen: everything except the overlay's own classes, plus the wallpapers in assets/.
+ASSETS=assets build tvhome AndroidManifest.xml $(find src out/gen -name "*.java" | grep -v -E '(Pet(Service|Activity|Boot)|Skip(Service|Activity|Helper)|Adb)\.java')
 # Just the cat: her drawing and behaviour, her coat, and the overlay service around them.
 build petcat overlay/AndroidManifest.xml $S/ClockCat.java $S/Coat.java $S/Alive.java $S/PetService.java $S/PetActivity.java $S/PetBoot.java
 # Skip: presses Skip Intro / Skip Recap / Next Episode in streaming apps.

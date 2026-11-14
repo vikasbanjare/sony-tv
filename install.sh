@@ -46,12 +46,18 @@ if ! out=$(adb -s "$TV" install -r "$APK" 2>&1); then
   esac
 fi
 
-# Your own wallpaper, if you drop one in: mycat/wallpaper.jpg goes to the home screen.
-# Otherwise it uses the built-in Apple-style gradients (which change mood every few minutes).
-if [ -f mycat/wallpaper.jpg ]; then
-  adb -s "$TV" shell mkdir -p /sdcard/Android/data/com.ansub.tvhome/files >/dev/null 2>&1 || true
-  adb -s "$TV" push mycat/wallpaper.jpg /sdcard/Android/data/com.ansub.tvhome/files/wallpaper.jpg >/dev/null 2>&1 \
-    && echo "Using your wallpaper (mycat/wallpaper.jpg)."
+# Your own wallpapers, if you drop some in: every image in mycat/wallpapers/ (and mycat/wallpaper.jpg)
+# goes to the home screen, which then shows yours instead of the photos that come with the app.
+WALLS=/sdcard/Android/data/com.ansub.tvhome/files
+if [ -f mycat/wallpaper.jpg ] || ls mycat/wallpapers/*.jpg mycat/wallpapers/*.jpeg mycat/wallpapers/*.png mycat/wallpapers/*.webp >/dev/null 2>&1; then
+  adb -s "$TV" shell "mkdir -p $WALLS/wallpapers; rm -f $WALLS/wallpapers/* $WALLS/wallpaper.jpg" >/dev/null 2>&1 || true
+  n=0
+  [ -f mycat/wallpaper.jpg ] && adb -s "$TV" push mycat/wallpaper.jpg "$WALLS/wallpaper.jpg" >/dev/null 2>&1 && n=$((n + 1))
+  for f in mycat/wallpapers/*.jpg mycat/wallpapers/*.jpeg mycat/wallpapers/*.png mycat/wallpapers/*.webp; do
+    [ -f "$f" ] || continue
+    adb -s "$TV" push "$f" "$WALLS/wallpapers/$(basename "$f")" >/dev/null 2>&1 && n=$((n + 1))
+  done
+  echo "Using your wallpapers ($n from mycat/)."
 fi
 
 # Your cat's colours and name, from mycat/cat.json if there is one (see mycat/README.md).

@@ -1,0 +1,12 @@
+Wallpapers that come with the home screen. All are from Wikimedia Commons, by way of
+github.com/tinulica/tv-home and github.com/mihirgupta0900/tv-home. Each photo keeps its own
+licence and author; the CC BY-SA ones are cropped and scaled to 1920x1080 and stay CC BY-SA.
+
+- `ciucas.jpg` "Alone in the unspoilt wilderness (Unsplash)", Ciucaș Mountains, Romania: CC0 (public domain). https://commons.wikimedia.org/wiki/File:Alone_in_the_unspoilt_wilderness_(Unsplash).jpg
+- `nature-01.jpg` 1 lake louise pano 2019: Chensiyuan, CC BY-SA 4.0. https://commons.wikimedia.org/wiki/File%3A1_lake_louise_pano_2019.jpg
+- `nature-02.jpg` Cirrus front over Austnesfjorden, Austvågøya, Lofoten, Norway, 2015 April: Ximonic (Simo Räsänen), CC BY-SA 3.0. https://commons.wikimedia.org/wiki/File%3ACirrus_front_over_Austnesfjorden%2C_Austv%C3%A5g%C3%B8ya%2C_Lofoten%2C_Norway%2C_2015_April.jpg
+- `nature-05.jpg` 2015 Spullersee im Lechquellengebirge: Friedrich Böhringer, CC BY-SA 3.0 AT. https://commons.wikimedia.org/wiki/File%3A2015_Spullersee_im_Lechquellengebirge.jpg
+- `nature-07.jpg` Aerial image of Stromboli (view from the northeast): Carsten Steger, CC BY-SA 4.0. https://commons.wikimedia.org/wiki/File%3AAerial_image_of_Stromboli_%28view_from_the_northeast%29.jpg
+- `nature-08.jpg` Flatirons Sunrise: Tyler Cipriani, CC BY-SA 4.0. https://commons.wikimedia.org/wiki/File%3AFlatirons_Sunrise.jpg
+- `nature-10.jpg` 2016-11-13 01 Kjeungskjær Lighthouse, Sør-Trøndelag, Norway: Gordon Leggett, CC BY-SA 4.0. https://commons.wikimedia.org/wiki/File%3A2016-11-13_01_Kjeungskj%C3%A6r_Lighthouse%2C_S%C3%B8r-Tr%C3%B8ndelag%2C_Norway.jpg
+- `nature-12.jpg` Breathtaking beauty of Dzukou Valley in Manipur-Nagaland border (edit): Original: Samudra Bikash Hazarika Deri, CC BY-SA 4.0. https://commons.wikimedia.org/wiki/File%3ABreathtaking_beauty_of_Dzukou_Valley_in_Manipur-Nagaland_border_%28edit%29.jpg

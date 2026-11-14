@@ -97,10 +97,11 @@ public class MainActivity extends Activity {
     private static final String TCL_SHOW_WINDOW = "com.tcl.settings.SHOW_WINDOW";
 
     // Layout is designed at 1920x1080 and scaled to the TV's real UI size by px().
-    private static final int MARGIN = 96, GAP = 36, RADIUS = 22;
-    // tvOS look: a deep dark wallpaper, focused tiles that lift and cast a soft shadow (no outline).
+    private static final int MARGIN = 96, GAP = 36, RADIUS = 26;
+    // tvOS look: a photo wallpaper filling the screen, the apps in a glass dock along the bottom
+    // (the next row peeks up under it), focused tiles that lift and cast a soft shadow (no outline).
     private static final boolean TVOS = true;
-    private static final int ROW1_TOP = 604, ROW_STEP = 224;
+    private static final int ROW1_TOP = TVOS ? 852 : 604, ROW_STEP = TVOS ? 200 : 224;
     // More rows push the grid up, but never into the clock: it starts this far below it. With a second
     // row the clock gets smaller, so the bottom row still fits on screen.
     private static final int HEADER_TOP = 40, HEADER_GAP = 64, CLOCK_BIG = 250, CLOCK_SMALL = 210;
@@ -112,6 +113,7 @@ public class MainActivity extends Activity {
     private FrameLayout root; // the page, inside a vertical scroller
     private int tileW, tileH, gridTop; // app grid geometry, set by buildTiles
     private View dock; // tvOS: a frosted glass panel the apps sit on
+    private final List<View> glassViews = new ArrayList<>(); // redrawn when the wallpaper changes
     private final List<View> tiles = new ArrayList<>();
     private boolean dirty = true;
     private java.util.Locale shownLocale; // the TV's language (and region) when the page was built
@@ -130,9 +132,14 @@ public class MainActivity extends Activity {
     private LinearLayout info; // greeting, date line and badge, beside the clock
     private String sceneKey;
     private int wallPal = -1;        // which wallpaper mood is showing
+    private final List<String> walls = new ArrayList<>(); // photo wallpapers: file paths, or "asset:..."
+    private String wallSrc;          // the photo showing now, if one is
+    private boolean wallLoading;
+    private View iconPill;           // tvOS: glass behind the icons at the top right
+    static int debugWall = -1;       // tests: show this photo
     private Drawable curWall;        // the current wallpaper drawable, for cross-fading
     private int wallW, wallH;        // the size it's drawn at
-    private static final long WALL_EVERY = 4 * 60000L; // a new mood every few minutes
+    private static final long WALL_EVERY = 5 * 60000L; // a new wallpaper every few minutes
     private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
     private Alive.Weather weather;
     private long weatherAt, weatherTried; // last answer, last try
@@ -183,6 +190,8 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.setClipChildren(false);
         scroller.addView(root, new FrameLayout.LayoutParams(-1, -2));
+        // Glass shows the wallpaper behind it, and the wallpaper stays put: redraw it as the page scrolls.
+        scroller.getViewTreeObserver().addOnScrollChangedListener(() -> { for (View gv : glassViews) gv.invalidate(); });
 
         backdrop();
 
@@ -196,6 +205,7 @@ public class MainActivity extends Activity {
         clock = new ClockCat(this, light);
         clock.setCoat(Coat.parse(getSharedPreferences(PREFS, 0).getString("coat", null)));
         clock.setTextSize(px(CLOCK_BIG));
+        if (TVOS) setAccent(accentNow); // now that the clock exists: white digits over a photo
         LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, -2);
         cp.leftMargin = -clock.glowPad(); // the digits line up with the apps; the glow sticks out
         header.addView(clock.slot(), cp); // the clock itself is drawn over the page, so the cat can roam
@@ -214,8 +224,8 @@ public class MainActivity extends Activity {
         info.addView(greeting);
         LinearLayout line = new LinearLayout(this);
         String day = Strings.datePattern();
-        line.addView(clock(day, day, px(28), 0xA8FFFFFF, regular));
-        sunLine = text(px(28), 0xA8FFFFFF, regular);
+        line.addView(clock(day, day, px(28), TVOS ? 0xE6FFFFFF : 0xA8FFFFFF, regular));
+        sunLine = text(px(28), TVOS ? 0xE6FFFFFF : 0xA8FFFFFF, regular);
         line.addView(sunLine);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.topMargin = px(14);
@@ -225,7 +235,7 @@ public class MainActivity extends Activity {
         pill.setCornerRadius(px(999));
         pill.setColor(0x1AFFFFFF);
         pill.setStroke(Math.max(1, px(1)), 0x1FFFFFFF);
-        badge.setBackground(pill);
+        badge.setBackground(TVOS ? new Glass(badge, px(22)) : pill);
         badge.setPadding(px(18), px(7), px(18), px(7));
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
         bp.topMargin = px(20);
@@ -239,7 +249,7 @@ public class MainActivity extends Activity {
         moveHint = text(px(24), 0xA8FFFFFF, regular);
         moveHint.setText(Strings.t("Use the arrows to move it, then press OK"));
         moveHint.setVisibility(View.GONE);
-        root.addView(moveHint, at(px(MARGIN), px(ROW1_TOP - 64), -2, -2));
+        root.addView(moveHint, at(px(MARGIN), px(ROW1_TOP - 84), -2, -2));
 
         setContentView(scroller);
 
@@ -401,26 +411,105 @@ public class MainActivity extends Activity {
         getWindow().setBackgroundDrawable(backdrop);
     }
 
-    // Your own wallpaper if you drop one in (adb push to the app's files dir, see install.sh),
-    // otherwise a code-drawn dark "mesh gradient" in the Apple style.
+    // The wallpaper: your own photos if you drop some in (mycat/wallpapers, pushed by install.sh),
+    // otherwise the nature photos that come with the app; a code-drawn gradient if neither loads.
     private Drawable wallpaper(int w, int h) {
         wallW = w; wallH = h;
+        findWalls();
+        if (!walls.isEmpty()) {
+            String src = walls.get(wallIndex(System.currentTimeMillis()));
+            Bitmap bm = photo(src, w, h);
+            if (bm != null) {
+                wallSrc = src;
+                wallPal = -2;
+                Glass.setBackdrop(bm);
+                curWall = new BitmapDrawable(getResources(), bm);
+                return curWall;
+            }
+        }
+        wallPal = (int) ((System.currentTimeMillis() / WALL_EVERY) % WALL.length);
+        Bitmap mb = mesh(w, h, wallPal);
+        Glass.setBackdrop(mb);
+        curWall = new BitmapDrawable(getResources(), mb);
+        return curWall;
+    }
+
+    private int wallIndex(long ms) {
+        if (debugWall >= 0) return debugWall % walls.size();
+        return (int) ((ms / WALL_EVERY) % walls.size());
+    }
+
+    private static boolean isImage(String name) {
+        String n = name.toLowerCase(java.util.Locale.ROOT);
+        return n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") || n.endsWith(".webp");
+    }
+
+    // Your photos first (files/wallpaper.jpg and files/wallpapers/), else the ones in the app.
+    private void findWalls() {
+        walls.clear();
         try {
-            java.io.File f = new java.io.File(getExternalFilesDir(null), "wallpaper.jpg");
-            if (f.exists()) {
-                Bitmap bm = android.graphics.BitmapFactory.decodeFile(f.getPath());
-                if (bm != null) {
-                    BitmapDrawable d = new BitmapDrawable(getResources(), bm);
-                    d.setGravity(Gravity.FILL); // the view scales it to the screen
-                    curWall = d;
-                    wallPal = -2; // a custom image: never rotate it
-                    return d;
+            java.io.File dir = getExternalFilesDir(null);
+            if (dir != null) {
+                java.io.File one = new java.io.File(dir, "wallpaper.jpg");
+                if (one.exists()) walls.add(one.getPath());
+                java.io.File[] more = new java.io.File(dir, "wallpapers").listFiles();
+                if (more != null) {
+                    java.util.Arrays.sort(more);
+                    for (java.io.File f : more) if (f.isFile() && isImage(f.getName())) walls.add(f.getPath());
                 }
             }
         } catch (Exception ignored) {}
-        wallPal = (int) ((System.currentTimeMillis() / WALL_EVERY) % WALL.length);
-        curWall = new BitmapDrawable(getResources(), mesh(w, h, wallPal));
-        return curWall;
+        if (!walls.isEmpty()) return;
+        try {
+            String[] names = getAssets().list("wallpapers");
+            if (names != null) {
+                java.util.Arrays.sort(names);
+                for (String n : names) if (isImage(n)) walls.add("asset:wallpapers/" + n);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private Bitmap decode(String src, android.graphics.BitmapFactory.Options o) throws java.io.IOException {
+        if (!src.startsWith("asset:")) return android.graphics.BitmapFactory.decodeFile(src, o);
+        try (java.io.InputStream in = getAssets().open(src.substring(6))) {
+            return android.graphics.BitmapFactory.decodeStream(in, null, o);
+        }
+    }
+
+    // One photo, filling w x h (cropped around its middle), with soft shade at the top for the
+    // clock and greeting and at the bottom for the dock, so they read on any picture.
+    private Bitmap photo(String src, int w, int h) {
+        try {
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            decode(src, o);
+            if (o.outWidth <= 0 || o.outHeight <= 0) return null;
+            int sample = 1;
+            while (o.outWidth / (sample * 2) >= w && o.outHeight / (sample * 2) >= h) sample *= 2;
+            o.inJustDecodeBounds = false;
+            o.inSampleSize = sample;
+            Bitmap raw = decode(src, o);
+            if (raw == null) return null;
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(out);
+            float s = Math.max(w / (float) raw.getWidth(), h / (float) raw.getHeight());
+            float dw = raw.getWidth() * s, dh = raw.getHeight() * s;
+            Paint p = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG | Paint.ANTI_ALIAS_FLAG);
+            c.drawBitmap(raw, null, new android.graphics.RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2), p);
+            raw.recycle();
+            p.setShader(new LinearGradient(0, 0, 0, h,
+                    new int[] {0x70000000, 0x38000000, 0x00000000, 0x00000000, 0x66000000},
+                    new float[] {0f, 0.26f, 0.5f, 0.68f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            // a little more where the clock sits, top left
+            p.setShader(new RadialGradient(w * 0.2f, h * 0.16f, w * 0.5f,
+                    new int[] {0x4D000000, 0x00000000}, new float[] {0f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+            p.setShader(null);
+            return out;
+        } catch (Exception | OutOfMemoryError e) {
+            return null;
+        }
     }
 
     // Wallpaper moods: a base near-black, five soft colour glows, an aurora tint and a horizon
@@ -478,14 +567,44 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    // Every few minutes, slide to the next wallpaper mood with a slow cross-fade (skipped for a
-    // custom image, which never rotates).
-    private void rotateWallpaper(long ms) {
-        if (wallPal < 0 || WALL.length < 2 || wallW == 0) return;
+    // Every few minutes, the next wallpaper comes in with a slow cross-fade. Photos are read off
+    // the main thread, so the cat never stutters.
+    private void rotateWallpaper(final long ms) {
+        if (wallW == 0) return;
+        findWalls();
+        if (!walls.isEmpty()) {
+            final String src = walls.get(wallIndex(ms));
+            if (src.equals(wallSrc) || wallLoading) return;
+            wallLoading = true;
+            try {
+                worker.execute(() -> {
+                    final Bitmap nb = photo(src, wallW, wallH);
+                    runOnUiThread(() -> {
+                        wallLoading = false;
+                        if (nb == null || isFinishing()) return;
+                        wallSrc = src;
+                        wallPal = -2;
+                        fadeTo(nb);
+                        setAccent(accentNow);
+                    });
+                });
+            } catch (Exception e) {
+                wallLoading = false;
+            }
+            return;
+        }
+        if (WALL.length < 2) return;
         int want = (int) ((ms / WALL_EVERY) % WALL.length);
         if (want == wallPal) return;
         wallPal = want;
-        Drawable next = new BitmapDrawable(getResources(), mesh(wallW, wallH, want));
+        wallSrc = null;
+        fadeTo(mesh(wallW, wallH, want));
+    }
+
+    private void fadeTo(Bitmap nb) {
+        Glass.setBackdrop(nb);
+        for (View gv : glassViews) gv.invalidate();
+        Drawable next = new BitmapDrawable(getResources(), nb);
         Drawable from = curWall != null ? curWall : new ColorDrawable(0xFF070810);
         android.graphics.drawable.TransitionDrawable tr =
                 new android.graphics.drawable.TransitionDrawable(new Drawable[] {from, next});
@@ -500,9 +619,14 @@ public class MainActivity extends Activity {
     private void setAccent(int color) {
         accentNow = color;
         int clear = color & 0x00FFFFFF;
-        accentTop.setColors(new int[] {Alive.fade(color | 0xFF000000, TVOS ? 0.20f : (festive ? 0.22f : 0.5f)), clear});
-        accentMid.setColors(new int[] {Alive.fade(color | 0xFF000000, TVOS ? 0.07f : 0.16f), clear});
-        if (clock != null) clock.setAccent(color);
+        boolean photo = TVOS && wallSrc != null; // a photo needs no coloured glow over it
+        accentTop.setColors(new int[] {Alive.fade(color | 0xFF000000, photo ? 0f : TVOS ? 0.20f : (festive ? 0.22f : 0.5f)), clear});
+        accentMid.setColors(new int[] {Alive.fade(color | 0xFF000000, photo ? 0f : TVOS ? 0.07f : 0.16f), clear});
+        // On a photo the digits stay white with a soft dark shadow, instead of glowing in the app's colour.
+        if (clock != null) {
+            clock.setOnPhoto(photo);
+            clock.setAccent(photo ? 0xFFFFFF : color);
+        }
     }
 
     // The greeting, line and badge sit level with the middle of the digits.
@@ -649,6 +773,10 @@ public class MainActivity extends Activity {
             ((ViewGroup) wrap.getParent()).removeView(wrap);
         }
         tiles.clear();
+        glassViews.clear();
+        if (dock != null) glassViews.add(dock);
+        if (iconPill != null) glassViews.add(iconPill);
+        if (TVOS) glassViews.add(badge);
         rowApps.clear();
         movingKey = null;
         moveHint.setVisibility(View.GONE);
@@ -666,29 +794,33 @@ public class MainActivity extends Activity {
         int launchable = 0;
         for (String pkg : apps) if (launchIntent(pm, pkg) != null) launchable++;
         int rows = Math.max(1, (launchable + PER_ROW - 1) / PER_ROW);
-        clock.setTextSize(px(rows > 1 ? CLOCK_SMALL : CLOCK_BIG));
+        clock.setTextSize(px(rows > 1 && !TVOS ? CLOCK_SMALL : CLOCK_BIG));
         alignInfo();
         header.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
         int headerBottom = px(HEADER_TOP) + header.getMeasuredHeight();
-        gridTop = Math.max(headerBottom + px(HEADER_GAP), px(ROW1_TOP) - (rows - 1) * px(ROW_STEP));
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        // tvOS: the first row sits in the dock near the bottom of the screen; more rows scroll up.
+        gridTop = TVOS ? Math.max(headerBottom + px(HEADER_GAP), screenH - px(1080 - ROW1_TOP))
+                : Math.max(headerBottom + px(HEADER_GAP), px(ROW1_TOP) - (rows - 1) * px(ROW_STEP));
         int bottomTop = gridTop + rows * px(ROW_STEP);
-        ((FrameLayout.LayoutParams) moveHint.getLayoutParams()).topMargin = gridTop - px(48); // in the gap under the clock
+        ((FrameLayout.LayoutParams) moveHint.getLayoutParams()).topMargin = gridTop - px(TVOS ? 84 : 48); // above the apps
         root.setMinimumHeight(bottomTop + h + px(MARGIN));
         // The clock's surface covers the page, so the cat can get to every tile.
         clock.setLayoutParams(new FrameLayout.LayoutParams(getResources().getDisplayMetrics().widthPixels, bottomTop + h + px(MARGIN)));
 
         if (TVOS) {
-            int pad = px(30), screenW = getResources().getDisplayMetrics().widthPixels;
+            // The dock: a wide glass panel under the first row of apps.
+            int padX = px(40), padY = px(30), screenW = getResources().getDisplayMetrics().widthPixels;
             if (dock == null) {
                 dock = new View(this);
-                dock.setBackground(glassPanel());
+                dock.setBackground(new Glass(dock, px(48)));
                 root.addView(dock, 0); // behind the tiles
+                glassViews.add(dock);
             }
-            FrameLayout.LayoutParams dp = new FrameLayout.LayoutParams(screenW - 2 * (m - pad), bottomTop + h + pad - (gridTop - pad));
-            dp.leftMargin = m - pad;
-            dp.topMargin = gridTop - pad;
+            FrameLayout.LayoutParams dp = new FrameLayout.LayoutParams(screenW - 2 * (m - padX), h + 2 * padY);
+            dp.leftMargin = m - padX;
+            dp.topMargin = gridTop - padY;
             dock.setLayoutParams(dp);
-            dock.setVisibility(View.VISIBLE);
         }
 
         for (String pkg : apps) {
@@ -729,6 +861,20 @@ public class MainActivity extends Activity {
         // The last icon's right edge lines up with the apps' (its focus circle sticks out past them).
         int qx = getResources().getDisplayMetrics().widthPixels - m + (ib - px(ICON_SIZE)) / 2
                 - (quick.size() + 1) * ib - quick.size() * ig;
+        if (TVOS) {
+            // A glass pill behind the icons, like the one at the top right of tvOS.
+            int pp = px(8), pw = (quick.size() + 1) * ib + quick.size() * ig + 2 * pp;
+            if (iconPill == null) {
+                iconPill = new View(this);
+                iconPill.setBackground(new Glass(iconPill, (ib + 2 * pp) / 2f));
+                root.addView(iconPill, 0);
+                glassViews.add(iconPill);
+            }
+            FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(pw, ib + 2 * pp);
+            ip.leftMargin = qx - pp;
+            ip.topMargin = px(ICON_TOP) - pp;
+            iconPill.setLayoutParams(ip);
+        }
         for (int q : quick) {
             addIcon(QUICK + QUICK_NAMES[q], Strings.t(QUICK_LABELS[q]), new LineIcon(QUICK_ICONS[q]), qx);
             qx += ib + ig;
@@ -750,11 +896,11 @@ public class MainActivity extends Activity {
         final GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(px(RADIUS));
         if (banner != null) {
-            bg.setColor(0xFF1E1A1C);
+            bg.setColor(TVOS ? Color.TRANSPARENT : 0xFF1E1A1C);
             ImageView iv = new ImageView(this);
             Drawable fitted = fit(banner, w, h);
-            iv.setImageDrawable(fitted);
             accents.put(key, Alive.accent(fitted));
+            iv.setImageDrawable(rounded(fitted, px(RADIUS)));
             card.addView(iv, new FrameLayout.LayoutParams(-1, -1));
         } else {
             // Quiet "glass" tile: icon above label.
@@ -783,13 +929,16 @@ public class MainActivity extends Activity {
             inner.addView(t, lp);
             card.addView(inner, new FrameLayout.LayoutParams(-1, -1));
         }
-        card.setBackground(bg);
+        final Glass liquid = TVOS && banner == null ? new Glass(card, px(RADIUS)) : null;
+        card.setBackground(liquid != null ? liquid : bg);
+        if (liquid != null) glassViews.add(card);
         card.setClipToOutline(true);
         card.setFocusable(true);
         card.setTag(key);
+        card.setContentDescription(label);
 
         // Banner tiles show their name underneath when focused.
-        final TextView caption = banner == null ? null : text(px(24), Color.WHITE, regular);
+        final TextView caption = banner == null || TVOS ? null : text(px(24), Color.WHITE, regular);
         if (caption != null) {
             caption.setText(label);
             caption.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -800,7 +949,7 @@ public class MainActivity extends Activity {
         // Focused: lifted, a white outline and a soft shine, a shadow in the app's own color, and the
         // background glows in it too. The rest sit a little dimmer so the focused one stands out.
         final Integer accent = accents.get(key);
-        if (!glass) card.setAlpha(TVOS ? 0.80f : 0.86f);
+        if (!glass && !TVOS) card.setAlpha(0.86f);
         if (android.os.Build.VERSION.SDK_INT >= 28) {
             int shadow = TVOS ? 0xFF000000 : (accent != null ? accent : 0xFF000000);
             card.setOutlineSpotShadowColor(shadow);
@@ -810,8 +959,9 @@ public class MainActivity extends Activity {
         final int rise = TVOS ? px(46) : px(26);
         card.setOnFocusChangeListener((v, has) -> {
             if (has) focusedKey = key;
-            if (glass) bg.setColor(has ? 0x38FFFFFF : 0x13FFFFFF);
-            else v.setAlpha(has ? 1f : (TVOS ? 0.80f : 0.86f));
+            if (liquid != null) liquid.setLit(has);
+            else if (glass) bg.setColor(has ? 0x38FFFFFF : 0x13FFFFFF);
+            else if (!TVOS) v.setAlpha(has ? 1f : 0.86f);
             if (!key.equals(movingKey)) ((FrameLayout) v).setForeground(has ? (TVOS ? gloss() : focusRing()) : null);
             if (has) accentTo(accent != null ? accent : Alive.NEUTRAL);
             v.animate().scaleX(has ? lift : 1f).scaleY(has ? lift : 1f).translationZ(has ? rise : 0)
@@ -1409,6 +1559,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    // The same picture with its corners rounded in the bitmap itself, so a banner tile is round
+    // whether or not the TV clips views to their outline.
+    private Drawable rounded(Drawable d, float r) {
+        if (!(d instanceof BitmapDrawable)) return d;
+        try {
+            Bitmap in = ((BitmapDrawable) d).getBitmap();
+            Bitmap out = Bitmap.createBitmap(in.getWidth(), in.getHeight(), Bitmap.Config.ARGB_8888);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setShader(new android.graphics.BitmapShader(in, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+            new Canvas(out).drawRoundRect(new android.graphics.RectF(0, 0, in.getWidth(), in.getHeight()), r, r, p);
+            return new BitmapDrawable(getResources(), out);
+        } catch (Throwable t) {
+            return d;
+        }
+    }
+
     private int px(int v) {
         return Math.round(v * scale);
     }
@@ -1420,6 +1586,7 @@ public class MainActivity extends Activity {
         c.setTextSize(TypedValue.COMPLEX_UNIT_PX, px);
         c.setTextColor(color);
         c.setTypeface(tf);
+        if (TVOS) c.setShadowLayer(px(10), 0, px(2), 0x80000000);
         return c;
     }
 
@@ -1428,6 +1595,7 @@ public class MainActivity extends Activity {
         t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px);
         t.setTextColor(color);
         if (tf != null) t.setTypeface(tf);
+        if (TVOS) t.setShadowLayer(px(10), 0, px(2), 0x80000000); // reads on any photo
         return t;
     }
 
