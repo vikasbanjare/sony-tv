@@ -121,7 +121,16 @@ sh skip.sh <TV_IP> off        # pause it
 sh skip.sh <TV_IP> remove     # uninstall
 ```
 
-## 5. Clean up the TV (optional)
+## 5. Stop the screensaver (optional)
+
+```sh
+sh screensaver.sh <TV_IP>        # off: the home screen stays up, cat and all
+sh screensaver.sh <TV_IP> on     # bring it back (after 5 minutes; add a number for another wait)
+```
+
+It switches off the TV's screensaver (Google TV's ambient mode) and the idle screen-off that would replace it. The TV's own power-off timer is left alone. On an OLED TV keep the screensaver: a still picture left on for hours can leave a mark.
+
+## 6. Clean up the TV (optional)
 
 Most TVs come with promos, demos, "help" apps and things that watch what you watch. [`cleanup/`](cleanup) has lists of what's safe to turn off per brand. Read the list, delete any line for something you use, then:
 
