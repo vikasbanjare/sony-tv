@@ -56,7 +56,27 @@ build() {
 
 S=src/com/ansub/tvhome
 # The home screen: everything except the overlay's own classes, plus the wallpapers in assets/.
-ASSETS=assets build tvhome AndroidManifest.xml $(find src out/gen -name "*.java" | grep -v -E '(Pet(Service|Activity|Boot)|Skip(Service|Activity|Helper)|Adb)\.java')
+# Your own wallpapers (mycat/wallpapers/ and mycat/wallpaper.jpg) are packed into your build in place
+# of the photos in assets/wallpapers/. On a Mac they are shrunk to TV size first, so any picture works.
+WALLS=assets
+mine=
+for f in mycat/wallpaper.jpg mycat/wallpapers/*; do
+  case "$f" in *.jpg|*.jpeg|*.png|*.webp|*.JPG|*.JPEG|*.PNG|*.WEBP) [ -f "$f" ] && mine="$mine
+$f" ;; esac
+done
+if [ -n "$mine" ]; then
+  mkdir -p out/assets/wallpapers
+  n=0
+  printf '%s\n' "$mine" | while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1)); base=$(basename "$f"); to="out/assets/wallpapers/$(printf '%02d' $n)-${base%.*}"
+    if command -v sips >/dev/null 2>&1 && sips -s format jpeg -s formatOptions 92 -Z 2560 "$f" --out "$to.jpg" >/dev/null 2>&1; then :
+    else cp "$f" "$to.${base##*.}"; fi
+  done
+  WALLS=out/assets
+  echo "Packing your wallpapers: $(ls out/assets/wallpapers | wc -l | tr -d ' ') from mycat/."
+fi
+ASSETS=$WALLS build tvhome AndroidManifest.xml $(find src out/gen -name "*.java" | grep -v -E '(Pet(Service|Activity|Boot)|Skip(Service|Activity|Helper)|Adb)\.java')
 # Just the cat: her drawing and behaviour, her coat, and the overlay service around them.
 build petcat overlay/AndroidManifest.xml $S/ClockCat.java $S/Coat.java $S/Alive.java $S/PetService.java $S/PetActivity.java $S/PetBoot.java
 # Skip: presses Skip Intro / Skip Recap / Next Episode in streaming apps.

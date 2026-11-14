@@ -46,18 +46,33 @@ if ! out=$(adb -s "$TV" install -r "$APK" 2>&1); then
   esac
 fi
 
-# Your own wallpapers, if you drop some in: every image in mycat/wallpapers/ (and mycat/wallpaper.jpg)
-# goes to the home screen, which then shows yours instead of the photos that come with the app.
+# Your own wallpapers (mycat/wallpapers/ and mycat/wallpaper.jpg). build.sh packs them into
+# out/tvhome.apk, so with your own build there is nothing to send: just clear any sent earlier, so
+# the ones in the app show. With the ready-made release APK they are pushed to the TV instead.
 WALLS=/sdcard/Android/data/com.ansub.tvhome/files
-if [ -f mycat/wallpaper.jpg ] || ls mycat/wallpapers/*.jpg mycat/wallpapers/*.jpeg mycat/wallpapers/*.png mycat/wallpapers/*.webp >/dev/null 2>&1; then
+mine=
+for f in mycat/wallpaper.jpg mycat/wallpapers/*; do
+  case "$f" in *.jpg|*.jpeg|*.png|*.webp|*.JPG|*.JPEG|*.PNG|*.WEBP) [ -f "$f" ] && mine="$mine
+$f" ;; esac
+done
+if [ "$APK" = out/tvhome.apk ] && [ -d out/assets/wallpapers ]; then
+  adb -s "$TV" shell "rm -rf $WALLS/wallpapers $WALLS/wallpaper.jpg" >/dev/null 2>&1 || true
+  echo "Using your wallpapers ($(ls out/assets/wallpapers | wc -l | tr -d ' '), packed into the app)."
+elif [ -n "$mine" ]; then
+  # Open the app once so it makes its own folder; one made from here it may not be able to read.
+  adb -s "$TV" shell am start -n com.ansub.tvhome/.MainActivity >/dev/null 2>&1 || true
+  sleep 2
   adb -s "$TV" shell "mkdir -p $WALLS/wallpapers; rm -f $WALLS/wallpapers/* $WALLS/wallpaper.jpg" >/dev/null 2>&1 || true
   n=0
-  [ -f mycat/wallpaper.jpg ] && adb -s "$TV" push mycat/wallpaper.jpg "$WALLS/wallpaper.jpg" >/dev/null 2>&1 && n=$((n + 1))
-  for f in mycat/wallpapers/*.jpg mycat/wallpapers/*.jpeg mycat/wallpapers/*.png mycat/wallpapers/*.webp; do
-    [ -f "$f" ] || continue
-    adb -s "$TV" push "$f" "$WALLS/wallpapers/$(basename "$f")" >/dev/null 2>&1 && n=$((n + 1))
+  IFS='
+'
+  for f in $mine; do
+    [ -n "$f" ] || continue
+    if adb -s "$TV" push "$f" "$WALLS/wallpapers/$(basename "$f")" >/dev/null 2>&1; then n=$((n + 1))
+    else echo "Couldn't send $f to the TV." >&2; fi
   done
-  echo "Using your wallpapers ($n from mycat/)."
+  unset IFS
+  echo "Using your wallpapers ($n sent to the TV). If they don't show, run build.sh first: it packs them into the app."
 fi
 
 # Your cat's colours and name, from mycat/cat.json if there is one (see mycat/README.md).

@@ -20,10 +20,9 @@ Then run `sh install.sh <TV_IP>` or `sh cat.sh <TV_IP>` again: both read `cat.js
 ## Your own wallpapers (optional)
 
 Put your pictures in `mycat/wallpapers/` (JPG, PNG or WebP; 16:9 photos at 1920x1080 or bigger look
-best), then run `sh install.sh <TV_IP>` again. The home screen shows yours, a new one every five
+best), then run `sh build.sh && sh install.sh <TV_IP>`. The build packs them into the app. The home screen shows yours, a new one every five
 minutes, instead of the nature photos that come with the app. One picture works too: it just stays.
 
-To go back to the built-in photos, empty the folder and run
-`adb shell rm -r /sdcard/Android/data/com.ansub.tvhome/files/wallpapers`.
+To go back to the built-in photos, empty the folder and run the same two commands again.
 
 Like `cat.jpg`, your wallpapers are git-ignored, so they stay out of the repo when you share it.

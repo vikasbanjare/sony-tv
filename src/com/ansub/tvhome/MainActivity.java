@@ -135,6 +135,7 @@ public class MainActivity extends Activity {
     private final List<String> walls = new ArrayList<>(); // photo wallpapers: file paths, or "asset:..."
     private String wallSrc;          // the photo showing now, if one is
     private boolean wallLoading;
+    private boolean noUserWalls;     // the pictures sent to the TV couldn't be opened
     private View iconPill;           // tvOS: glass behind the icons at the top right
     static int debugWall = -1;       // tests: show this photo
     private Drawable curWall;        // the current wallpaper drawable, for cross-fading
@@ -416,16 +417,22 @@ public class MainActivity extends Activity {
     private Drawable wallpaper(int w, int h) {
         wallW = w; wallH = h;
         findWalls();
-        if (!walls.isEmpty()) {
-            String src = walls.get(wallIndex(System.currentTimeMillis()));
-            Bitmap bm = photo(src, w, h);
-            if (bm != null) {
+        // The one whose turn it is; if it won't open, the next; if none of yours will, the app's own.
+        for (int round = 0; round < 2 && !walls.isEmpty(); round++) {
+            int first = wallIndex(System.currentTimeMillis());
+            for (int i = 0; i < walls.size(); i++) {
+                String src = walls.get((first + i) % walls.size());
+                Bitmap bm = photo(src, w, h);
+                if (bm == null) continue;
                 wallSrc = src;
                 wallPal = -2;
                 Glass.setBackdrop(bm);
                 curWall = new BitmapDrawable(getResources(), bm);
                 return curWall;
             }
+            if (walls.get(0).startsWith("asset:")) break;
+            noUserWalls = true; // yours can't be read: stop offering them
+            findWalls();
         }
         wallPal = (int) ((System.currentTimeMillis() / WALL_EVERY) % WALL.length);
         Bitmap mb = mesh(w, h, wallPal);
@@ -447,15 +454,16 @@ public class MainActivity extends Activity {
     // Your photos first (files/wallpaper.jpg and files/wallpapers/), else the ones in the app.
     private void findWalls() {
         walls.clear();
-        try {
+        if (!noUserWalls) try {
             java.io.File dir = getExternalFilesDir(null);
             if (dir != null) {
                 java.io.File one = new java.io.File(dir, "wallpaper.jpg");
-                if (one.exists()) walls.add(one.getPath());
+                if (one.canRead() && one.length() > 0) walls.add(one.getPath());
                 java.io.File[] more = new java.io.File(dir, "wallpapers").listFiles();
                 if (more != null) {
                     java.util.Arrays.sort(more);
-                    for (java.io.File f : more) if (f.isFile() && isImage(f.getName())) walls.add(f.getPath());
+                    for (java.io.File f : more)
+                        if (f.isFile() && f.canRead() && f.length() > 0 && isImage(f.getName())) walls.add(f.getPath());
                 }
             }
         } catch (Exception ignored) {}
@@ -485,7 +493,8 @@ public class MainActivity extends Activity {
             decode(src, o);
             if (o.outWidth <= 0 || o.outHeight <= 0) return null;
             int sample = 1;
-            while (o.outWidth / (sample * 2) >= w && o.outHeight / (sample * 2) >= h) sample *= 2;
+            // Halve while it still (nearly) covers the screen: a huge picture must not eat the TV's memory.
+            while (o.outWidth / (sample * 2) >= w * 0.75f && o.outHeight / (sample * 2) >= h * 0.75f) sample *= 2;
             o.inJustDecodeBounds = false;
             o.inSampleSize = sample;
             Bitmap raw = decode(src, o);
