@@ -111,6 +111,7 @@ public class MainActivity extends Activity {
 
     private FrameLayout root; // the page, inside a vertical scroller
     private int tileW, tileH, gridTop; // app grid geometry, set by buildTiles
+    private View dock; // tvOS: a frosted glass panel the apps sit on
     private final List<View> tiles = new ArrayList<>();
     private boolean dirty = true;
     private java.util.Locale shownLocale; // the TV's language (and region) when the page was built
@@ -675,6 +676,20 @@ public class MainActivity extends Activity {
         root.setMinimumHeight(bottomTop + h + px(MARGIN));
         // The clock's surface covers the page, so the cat can get to every tile.
         clock.setLayoutParams(new FrameLayout.LayoutParams(getResources().getDisplayMetrics().widthPixels, bottomTop + h + px(MARGIN)));
+
+        if (TVOS) {
+            int pad = px(30), screenW = getResources().getDisplayMetrics().widthPixels;
+            if (dock == null) {
+                dock = new View(this);
+                dock.setBackground(glassPanel());
+                root.addView(dock, 0); // behind the tiles
+            }
+            FrameLayout.LayoutParams dp = new FrameLayout.LayoutParams(screenW - 2 * (m - pad), bottomTop + h + pad - (gridTop - pad));
+            dp.leftMargin = m - pad;
+            dp.topMargin = gridTop - pad;
+            dock.setLayoutParams(dp);
+            dock.setVisibility(View.VISIBLE);
+        }
 
         for (String pkg : apps) {
             Intent li = launchIntent(pm, pkg);
@@ -1242,6 +1257,20 @@ public class MainActivity extends Activity {
     }
 
     // A soft shine from the top left and a white outline, drawn over the focused tile.
+    // A frosted "glass" panel (visionOS/tvOS material): a faint translucent fill, a brighter top
+    // sheen and a hairline edge. On the dark wallpaper it reads as glass without a costly blur.
+    private Drawable glassPanel() {
+        int r = px(46);
+        GradientDrawable fill = new GradientDrawable();
+        fill.setCornerRadius(r);
+        fill.setColor(0x14FFFFFF);
+        fill.setStroke(Math.max(1, px(1)), 0x26FFFFFF);
+        GradientDrawable sheen = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0x1FFFFFFF, 0x07FFFFFF, 0x00FFFFFF});
+        sheen.setCornerRadius(r);
+        return new LayerDrawable(new Drawable[] {fill, sheen});
+    }
+
     // tvOS: a soft top gloss and a hairline, instead of a hard outline.
     private Drawable gloss() {
         GradientDrawable sheen = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
