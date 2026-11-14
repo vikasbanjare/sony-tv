@@ -16,3 +16,10 @@ It writes `mycat/cat.json` with her colours and prints them. If one looks wrong,
 Then run `sh install.sh <TV_IP>` or `sh cat.sh <TV_IP>` again: both read `cat.json` and send her colours to the TV.
 
 `cat.jpg` and `cat.json` are yours; git ignores them, so they stay out of the repo when you share it.
+
+## Your own wallpaper (optional)
+
+Drop an image at `mycat/wallpaper.jpg` and it becomes the home-screen wallpaper (any JPG; a 16:9
+photo looks best). `install.sh` pushes it to the TV. Without one, the home screen uses the
+built-in Apple-style gradients, which drift and change mood every few minutes. Like `cat.jpg`,
+`wallpaper.jpg` is git-ignored, so it stays out of the repo when you share it.

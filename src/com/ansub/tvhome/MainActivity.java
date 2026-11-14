@@ -12,6 +12,10 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
@@ -124,6 +128,10 @@ public class MainActivity extends Activity {
     private ClockCat clock; // the big clock, with the cat that lives on it
     private LinearLayout info; // greeting, date line and badge, beside the clock
     private String sceneKey;
+    private int wallPal = -1;        // which wallpaper mood is showing
+    private Drawable curWall;        // the current wallpaper drawable, for cross-fading
+    private int wallW, wallH;        // the size it's drawn at
+    private static final long WALL_EVERY = 4 * 60000L; // a new mood every few minutes
     private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
     private Alive.Weather weather;
     private long weatherAt, weatherTried; // last answer, last try
@@ -365,10 +373,16 @@ public class MainActivity extends Activity {
     // The window background starts as a plain gradient of the sky, until the scene is painted.
     private void backdrop() {
         double[] at = Alive.place(getSharedPreferences(PREFS, 0));
-        GradientDrawable sky = TVOS
-                ? new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xFF16181E, 0xFF101217, 0xFF090A0D})
-                : new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                        Alive.skyColors(Alive.sunElevation(System.currentTimeMillis(), at[0], at[1])));
+        Drawable base;
+        if (TVOS) {
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            int w = Math.min(dm.widthPixels, 1600);
+            int h = Math.round(w * dm.heightPixels / (float) dm.widthPixels);
+            base = wallpaper(w, h);
+        } else {
+            base = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    Alive.skyColors(Alive.sunElevation(System.currentTimeMillis(), at[0], at[1])));
+        }
         accentTop = new GradientDrawable();
         accentMid = new GradientDrawable();
         float[][] where = {{0.80f, 0.08f, 1000}, {0.62f, 0.52f, 800}};
@@ -379,19 +393,114 @@ public class MainActivity extends Activity {
             glows[i].setGradientRadius(px((int) where[i][2]));
             glows[i].setDither(true);
         }
-        backdrop = new LayerDrawable(new Drawable[] {sky, accentTop, accentMid, new ColorDrawable(Color.TRANSPARENT)});
+        backdrop = new LayerDrawable(new Drawable[] {base, accentTop, accentMid, new ColorDrawable(Color.TRANSPARENT)});
         backdrop.setId(0, SCENE);
         backdrop.setId(3, MOON);
         setAccent(Alive.NEUTRAL);
         getWindow().setBackgroundDrawable(backdrop);
     }
 
+    // Your own wallpaper if you drop one in (adb push to the app's files dir, see install.sh),
+    // otherwise a code-drawn dark "mesh gradient" in the Apple style.
+    private Drawable wallpaper(int w, int h) {
+        wallW = w; wallH = h;
+        try {
+            java.io.File f = new java.io.File(getExternalFilesDir(null), "wallpaper.jpg");
+            if (f.exists()) {
+                Bitmap bm = android.graphics.BitmapFactory.decodeFile(f.getPath());
+                if (bm != null) {
+                    BitmapDrawable d = new BitmapDrawable(getResources(), bm);
+                    d.setGravity(Gravity.FILL); // the view scales it to the screen
+                    curWall = d;
+                    wallPal = -2; // a custom image: never rotate it
+                    return d;
+                }
+            }
+        } catch (Exception ignored) {}
+        wallPal = (int) ((System.currentTimeMillis() / WALL_EVERY) % WALL.length);
+        curWall = new BitmapDrawable(getResources(), mesh(w, h, wallPal));
+        return curWall;
+    }
+
+    // Wallpaper moods: a base near-black, five soft colour glows, an aurora tint and a horizon
+    // glow colour. Each is a cinematic dark gradient in the Apple style; they cross-fade over time.
+    private static final int[][] WALL = {
+        // dusk — indigo, violet, magenta
+        {0xFF080912, 0xFF27387F, 0xFF3C2176, 0xFF123F57, 0xFF5E2448, 0xFF1D2E74, 0xFF4A2A80, 0xFF2A1C52},
+        // aurora — teal, green, deep blue
+        {0xFF05100E, 0xFF0E5552, 0xFF1C6A4E, 0xFF123F6B, 0xFF0C4E4A, 0xFF1E7A5A, 0xFF2BBE8E, 0xFF0C3A34},
+        // ocean — deep blue, cyan, navy
+        {0xFF050912, 0xFF123A86, 0xFF0E4E86, 0xFF10628C, 0xFF123064, 0xFF185A9A, 0xFF2A80B8, 0xFF0B2250},
+        // ember — amber, maroon, violet
+        {0xFF0F0809, 0xFF6E3A1E, 0xFF5A2440, 0xFF3A2160, 0xFF7A4420, 0xFF4A2038, 0xFFB86A32, 0xFF35121E},
+    };
+
+    // A cinematic Apple-style wallpaper for one mood: soft colour glows, a wide aurora sweep and a
+    // glow along the horizon, over near-black. Drawn once, cheap, no image file.
+    private Bitmap mesh(int w, int h, int pal) {
+        int[] m = WALL[pal];
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(b);
+        c.drawColor(m[0]);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
+        int[] cols = {m[1], m[2], m[3], m[4], m[5]};
+        float[][] at = {{0.16f, 0.06f, 0.90f}, {0.92f, 0.12f, 0.72f}, {0.78f, 0.98f, 0.85f},
+                {0.04f, 1.02f, 0.62f}, {0.50f, 0.40f, 0.58f}};
+        float[] a = {0.55f, 0.50f, 0.46f, 0.42f, 0.28f};
+        for (int i = 0; i < at.length; i++) {
+            float cx = at[i][0] * w, cy = at[i][1] * h, r = at[i][2] * w;
+            p.setShader(new RadialGradient(cx, cy, r,
+                    new int[] {Alive.fade(cols[i], a[i]), cols[i] & 0x00FFFFFF},
+                    new float[] {0f, 1f}, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
+        }
+        // a wide, soft aurora sweep across the upper third
+        c.save();
+        c.rotate(-12, w * 0.5f, h * 0.34f);
+        p.setShader(new LinearGradient(0, h * 0.14f, 0, h * 0.54f,
+                new int[] {0x00FFFFFF, Alive.fade(m[6], 0.30f), 0x00FFFFFF}, new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(-w * 0.2f, 0, w * 1.2f, h, p);
+        c.restore();
+        // a glow sitting along the horizon, low down, like a distant sunrise
+        p.setShader(new RadialGradient(w * 0.5f, h * 1.02f, w * 0.7f,
+                new int[] {Alive.fade(m[6], 0.26f), m[6] & 0x00FFFFFF}, new float[] {0f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
+        // a touch of starlight haze in the sky
+        p.setShader(new RadialGradient(w * 0.7f, h * 0.1f, w * 0.5f,
+                new int[] {0x14FFFFFF, 0x00FFFFFF}, new float[] {0f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
+        // a gentle top-and-bottom vignette for depth
+        p.setShader(new LinearGradient(0, 0, 0, h,
+                new int[] {0x66000000, 0x00000000, 0x77000000}, new float[] {0f, 0.46f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, p);
+        p.setShader(null);
+        return b;
+    }
+
+    // Every few minutes, slide to the next wallpaper mood with a slow cross-fade (skipped for a
+    // custom image, which never rotates).
+    private void rotateWallpaper(long ms) {
+        if (wallPal < 0 || WALL.length < 2 || wallW == 0) return;
+        int want = (int) ((ms / WALL_EVERY) % WALL.length);
+        if (want == wallPal) return;
+        wallPal = want;
+        Drawable next = new BitmapDrawable(getResources(), mesh(wallW, wallH, want));
+        Drawable from = curWall != null ? curWall : new ColorDrawable(0xFF070810);
+        android.graphics.drawable.TransitionDrawable tr =
+                new android.graphics.drawable.TransitionDrawable(new Drawable[] {from, next});
+        tr.setBounds(backdrop.getBounds());
+        backdrop.setDrawableByLayerId(SCENE, tr);
+        backdrop.invalidateSelf();
+        tr.startTransition(2500);
+        curWall = next;
+    }
+
     // The glows take the focused app's color, softer on festival days so the festival shows.
     private void setAccent(int color) {
         accentNow = color;
         int clear = color & 0x00FFFFFF;
-        accentTop.setColors(new int[] {Alive.fade(color | 0xFF000000, TVOS ? 0.28f : (festive ? 0.22f : 0.5f)), clear});
-        accentMid.setColors(new int[] {Alive.fade(color | 0xFF000000, TVOS ? 0.10f : 0.16f), clear});
+        accentTop.setColors(new int[] {Alive.fade(color | 0xFF000000, TVOS ? 0.20f : (festive ? 0.22f : 0.5f)), clear});
+        accentMid.setColors(new int[] {Alive.fade(color | 0xFF000000, TVOS ? 0.07f : 0.16f), clear});
         if (clock != null) clock.setAccent(color);
     }
 
@@ -487,9 +596,14 @@ public class MainActivity extends Activity {
         final Alive.Weather w = weather;
         String key = Math.round(sun) + "|" + morning + "|" + festival + "|" + Math.round(moon)
                 + "|" + (w == null ? "-" : w.code + "/" + w.cloud / 20);
+        if (TVOS) {
+            rotateWallpaper(ms);
+            if (key.equals(sceneKey)) return;
+            sceneKey = key;
+            return; // tvOS: the dark wallpaper (above), no painted sky
+        }
         if (key.equals(sceneKey)) return;
         sceneKey = key;
-        if (TVOS) return; // tvOS: keep the dark wallpaper, no painted sky
         // Painted at 1920 wide at most: on a 4K screen it's scaled up, which a soft sky doesn't mind.
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         final int sw = Math.min(dm.widthPixels, 1920), sh = Math.round(dm.heightPixels * (sw / (float) dm.widthPixels));
