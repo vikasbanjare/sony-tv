@@ -94,6 +94,8 @@ public class MainActivity extends Activity {
 
     // Layout is designed at 1920x1080 and scaled to the TV's real UI size by px().
     private static final int MARGIN = 96, GAP = 36, RADIUS = 22;
+    // tvOS look: a deep dark wallpaper, focused tiles that lift and cast a soft shadow (no outline).
+    private static final boolean TVOS = true;
     private static final int ROW1_TOP = 604, ROW_STEP = 224;
     // More rows push the grid up, but never into the clock: it starts this far below it. With a second
     // row the clock gets smaller, so the bottom row still fits on screen.
@@ -363,8 +365,10 @@ public class MainActivity extends Activity {
     // The window background starts as a plain gradient of the sky, until the scene is painted.
     private void backdrop() {
         double[] at = Alive.place(getSharedPreferences(PREFS, 0));
-        GradientDrawable sky = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                Alive.skyColors(Alive.sunElevation(System.currentTimeMillis(), at[0], at[1])));
+        GradientDrawable sky = TVOS
+                ? new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xFF16181E, 0xFF101217, 0xFF090A0D})
+                : new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                        Alive.skyColors(Alive.sunElevation(System.currentTimeMillis(), at[0], at[1])));
         accentTop = new GradientDrawable();
         accentMid = new GradientDrawable();
         float[][] where = {{0.80f, 0.08f, 1000}, {0.62f, 0.52f, 800}};
@@ -386,8 +390,8 @@ public class MainActivity extends Activity {
     private void setAccent(int color) {
         accentNow = color;
         int clear = color & 0x00FFFFFF;
-        accentTop.setColors(new int[] {Alive.fade(color | 0xFF000000, festive ? 0.22f : 0.5f), clear});
-        accentMid.setColors(new int[] {Alive.fade(color | 0xFF000000, 0.16f), clear});
+        accentTop.setColors(new int[] {Alive.fade(color | 0xFF000000, TVOS ? 0.28f : (festive ? 0.22f : 0.5f)), clear});
+        accentMid.setColors(new int[] {Alive.fade(color | 0xFF000000, TVOS ? 0.10f : 0.16f), clear});
         if (clock != null) clock.setAccent(color);
     }
 
@@ -485,6 +489,7 @@ public class MainActivity extends Activity {
                 + "|" + (w == null ? "-" : w.code + "/" + w.cloud / 20);
         if (key.equals(sceneKey)) return;
         sceneKey = key;
+        if (TVOS) return; // tvOS: keep the dark wallpaper, no painted sky
         // Painted at 1920 wide at most: on a 4K screen it's scaled up, which a soft sky doesn't mind.
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         final int sw = Math.min(dm.widthPixels, 1920), sh = Math.round(dm.heightPixels * (sw / (float) dm.widthPixels));
@@ -666,19 +671,24 @@ public class MainActivity extends Activity {
         // Focused: lifted, a white outline and a soft shine, a shadow in the app's own color, and the
         // background glows in it too. The rest sit a little dimmer so the focused one stands out.
         final Integer accent = accents.get(key);
-        if (!glass) card.setAlpha(0.86f);
-        if (android.os.Build.VERSION.SDK_INT >= 28 && accent != null) {
-            card.setOutlineSpotShadowColor(accent);
-            card.setOutlineAmbientShadowColor(accent);
+        if (!glass) card.setAlpha(TVOS ? 0.80f : 0.86f);
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            int shadow = TVOS ? 0xFF000000 : (accent != null ? accent : 0xFF000000);
+            card.setOutlineSpotShadowColor(shadow);
+            card.setOutlineAmbientShadowColor(shadow);
         }
+        final float lift = TVOS ? 1.08f : 1.1f;
+        final int rise = TVOS ? px(46) : px(26);
         card.setOnFocusChangeListener((v, has) -> {
             if (has) focusedKey = key;
             if (glass) bg.setColor(has ? 0x38FFFFFF : 0x13FFFFFF);
-            else v.setAlpha(has ? 1f : 0.86f);
-            if (!key.equals(movingKey)) ((FrameLayout) v).setForeground(has ? focusRing() : null);
+            else v.setAlpha(has ? 1f : (TVOS ? 0.80f : 0.86f));
+            if (!key.equals(movingKey)) ((FrameLayout) v).setForeground(has ? (TVOS ? gloss() : focusRing()) : null);
             if (has) accentTo(accent != null ? accent : Alive.NEUTRAL);
-            v.animate().scaleX(has ? 1.1f : 1f).scaleY(has ? 1.1f : 1f).translationZ(has ? px(26) : 0)
-                    .setDuration(140).withLayer().start();
+            v.animate().scaleX(has ? lift : 1f).scaleY(has ? lift : 1f).translationZ(has ? rise : 0)
+                    .setInterpolator(has ? new android.view.animation.OvershootInterpolator(1.1f)
+                            : new android.view.animation.DecelerateInterpolator())
+                    .setDuration(TVOS ? 210 : 140).withLayer().start();
             if (caption != null) caption.setVisibility(has ? View.VISIBLE : View.INVISIBLE);
         });
         final boolean editable = rowApps.contains(key);
@@ -1118,6 +1128,17 @@ public class MainActivity extends Activity {
     }
 
     // A soft shine from the top left and a white outline, drawn over the focused tile.
+    // tvOS: a soft top gloss and a hairline, instead of a hard outline.
+    private Drawable gloss() {
+        GradientDrawable sheen = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0x26FFFFFF, 0x05FFFFFF, 0x00FFFFFF});
+        sheen.setCornerRadius(px(RADIUS));
+        GradientDrawable hair = new GradientDrawable();
+        hair.setCornerRadius(px(RADIUS));
+        hair.setStroke(Math.max(1, px(1)), 0x33FFFFFF);
+        return new LayerDrawable(new Drawable[] {sheen, hair});
+    }
+
     private Drawable focusRing() {
         GradientDrawable shine = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {0x38FFFFFF, 0x00FFFFFF, 0x00FFFFFF});
