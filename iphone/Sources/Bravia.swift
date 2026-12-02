@@ -87,8 +87,9 @@ final class Bravia: ObservableObject {
     private var queue: Task<Void, Never>?
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 4
-        config.timeoutIntervalForResource = 8
+        config.timeoutIntervalForRequest = 3
+        config.timeoutIntervalForResource = 5
+        config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }()
 
@@ -122,8 +123,14 @@ final class Bravia: ObservableObject {
             state = .failed(message(error))
             return
         }
-        if codes.isEmpty { await loadCodes() }
-        if apps.isEmpty { await loadApps() }
+        // The button codes and the app list come in the background, so Connect finishes as soon as
+        // the TV has answered.
+        if codes.isEmpty || apps.isEmpty {
+            Task {
+                if self.codes.isEmpty { await self.loadCodes() }
+                if self.apps.isEmpty { await self.loadApps() }
+            }
+        }
     }
 
     func press(_ key: RemoteKey) {
@@ -220,8 +227,10 @@ final class Bravia: ObservableObject {
         if let error = error as? BraviaError { return error.errorDescription ?? "Something went wrong." }
         if let error = error as? URLError {
             switch error.code {
-            case .timedOut, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet:
-                return "Can't reach the TV at \(host). Is this iPhone on the same Wi-Fi, and is IP control on?"
+            case .notConnectedToInternet:
+                return "TV Remote isn't allowed on your Wi-Fi. On the iPhone: Settings → TV Remote → Local Network → On."
+            case .timedOut, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost:
+                return "Can't reach the TV at \(host). Is this iPhone on the same Wi-Fi as the TV, and is IP control on?"
             default:
                 break
             }
