@@ -5,6 +5,7 @@ import Network
 // Sony's Simple IP control only sends remote buttons. One line out, the answer back:
 //   "apps"            → "package<TAB>name" lines, then "."
 //   "open <package>"  → "ok" or "no"
+//   "icon <package>"  → the app's own TV banner (its logo) as base64 PNG, or "-"
 @MainActor
 final class TVHelper {
     static let port: NWEndpoint.Port = 8642
@@ -23,6 +24,12 @@ final class TVHelper {
     func open(_ package: String) async throws -> Bool {
         let answer = try await request("open \(package)", until: "\n")
         return answer.hasPrefix("ok")
+    }
+
+    func icon(_ package: String) async throws -> Data? {
+        let answer = try await request("icon \(package)", until: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard answer != "-", !answer.isEmpty else { return nil }
+        return Data(base64Encoded: answer)
     }
 
     // A short connection per request: send one line, read until the end marker, close.

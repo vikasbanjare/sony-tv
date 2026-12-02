@@ -85,6 +85,8 @@ final class Bravia: ObservableObject {
     }
     @Published private(set) var state: TVState = .needsSetup
     @Published private(set) var apps: [TVApp] = TVApp.defaults
+    // Each app's real logo (its TV banner), fetched from the TV once and kept on the iPhone.
+    @Published private(set) var logos: [String: Data] = [:]
     @Published private(set) var playing = true
 
     private let ssip = SimpleIP()
@@ -102,6 +104,7 @@ final class Bravia: ObservableObject {
     init() {
         host = UserDefaults.standard.string(forKey: "host") ?? "192.168.1.50"
         psk = Keychain.load()
+        logos = Self.cachedLogos()
         ssip.use(address)
         helper.host = address
         ssip.onNotify = { [weak self] command, value in
@@ -249,5 +252,29 @@ final class Bravia: ObservableObject {
         checkedApps = true
         let found = TVApp.known.filter { installed[$0.package] != nil }
         if !found.isEmpty { apps = found }
+        for app in apps where logos[app.package] == nil {
+            if let data = try? await helper.icon(app.package) {
+                logos[app.package] = data
+                Self.cacheLogo(data, for: app.package)
+            }
+        }
+    }
+
+    private static var logoFolder: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("logos", isDirectory: true)
+    }
+
+    private static func cachedLogos() -> [String: Data] {
+        var out: [String: Data] = [:]
+        let files = (try? FileManager.default.contentsOfDirectory(at: logoFolder, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "png" {
+            if let data = try? Data(contentsOf: file) { out[file.deletingPathExtension().lastPathComponent] = data }
+        }
+        return out
+    }
+
+    private static func cacheLogo(_ data: Data, for package: String) {
+        try? FileManager.default.createDirectory(at: logoFolder, withIntermediateDirectories: true)
+        try? data.write(to: logoFolder.appendingPathComponent(package + ".png"))
     }
 }

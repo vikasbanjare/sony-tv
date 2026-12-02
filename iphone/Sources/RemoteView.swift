@@ -109,7 +109,8 @@ struct RemoteView: View {
         }
     }
 
-    // Brand-coloured tiles; one tap opens the app on the TV.
+    // Each app's real logo from the TV (its banner); until that has arrived, a tile in its brand colours.
+    // One tap opens the app on the TV.
     private var appsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
@@ -118,23 +119,32 @@ struct RemoteView: View {
                         haptic(.medium)
                         tv.open(app)
                     } label: {
-                        Text(app.title)
-                            .font(.system(size: 15, weight: .heavy, design: .rounded))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                            .foregroundStyle(Color(hex: app.foreground))
-                            .padding(.horizontal, 10)
-                            .frame(width: 104, height: 56)
-                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(hex: app.background)))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.12)))
+                        ZStack {
+                            if let data = tv.logos[app.package], let image = UIImage(data: data) {
+                                Image(uiImage: image)
+                                    .resizable()
+                                    .scaledToFill()
+                            } else {
+                                Color(hex: app.background)
+                                Text(app.title)
+                                    .font(.system(size: 15, weight: .heavy, design: .rounded))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .foregroundStyle(Color(hex: app.foreground))
+                                    .padding(.horizontal, 10)
+                            }
+                        }
+                        .frame(width: 104, height: 58)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.12)))
                     }
                     .buttonStyle(Pressable())
                 }
             }
             .padding(.horizontal, 2)
         }
-        .frame(height: 58)
+        .frame(height: 60)
     }
 
     // Seek back, play/pause, seek forward. Hold a seek button to keep seeking.

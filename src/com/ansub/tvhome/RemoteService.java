@@ -26,6 +26,7 @@ import java.util.Map;
 // remote buttons, so the home screen listens on the home network for one-line requests:
 //   apps            → "package<TAB>name" for each app on the TV, then a line with "."
 //   open <package>  → opens that app; answers "ok" or "no"
+//   icon <package>  → the app's own TV banner (its logo) as one line of base64 PNG, or "-"
 //   ping            → "pong"
 // It only opens apps that are on the TV, and only the way their own icon would.
 public final class RemoteService extends Service {
@@ -116,6 +117,9 @@ public final class RemoteService extends Service {
                     for (Map.Entry<String, String> e : apps().entrySet())
                         sb.append(e.getKey()).append('\t').append(e.getValue().replace('\t', ' ').replace('\n', ' ')).append('\n');
                     reply = sb.append(".\n").toString();
+                } else if (line.startsWith("icon ")) {
+                    String png = icon(line.substring(5).trim());
+                    reply = (png == null ? "-" : png) + "\n";
                 } else if (line.startsWith("open ")) {
                     reply = open(line.substring(5).trim()) ? "ok\n" : "no\n";
                 } else {
@@ -141,6 +145,38 @@ public final class RemoteService extends Service {
             }
         }
         return out;
+    }
+
+    // The app's TV banner (the logo it shows on the TV's own home screen), else its icon, as a PNG at
+    // most 320 pixels wide, in base64.
+    private String icon(String pkg) {
+        if (pkg.isEmpty() || pkg.contains(" ")) return null;
+        PackageManager pm = getPackageManager();
+        android.graphics.drawable.Drawable d = null;
+        try {
+            Intent li = pm.getLeanbackLaunchIntentForPackage(pkg);
+            if (li != null) d = pm.getActivityBanner(li);
+            if (d == null) d = pm.getApplicationBanner(pkg);
+            if (d == null) d = pm.getApplicationIcon(pkg);
+        } catch (Exception e) {
+            return null;
+        }
+        if (d == null) return null;
+        int w = d.getIntrinsicWidth() > 0 ? d.getIntrinsicWidth() : 320;
+        int h = d.getIntrinsicHeight() > 0 ? d.getIntrinsicHeight() : 180;
+        float scale = Math.min(1f, 320f / w);
+        int bw = Math.max(1, Math.round(w * scale)), bh = Math.max(1, Math.round(h * scale));
+        try {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
+            d.setBounds(0, 0, bw, bh);
+            d.draw(new android.graphics.Canvas(b));
+            java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+            b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
+            b.recycle();
+            return android.util.Base64.encodeToString(png.toByteArray(), android.util.Base64.NO_WRAP);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private boolean open(String pkg) {
