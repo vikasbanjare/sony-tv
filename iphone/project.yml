@@ -21,6 +21,7 @@ targets:
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSLocalNetworkUsageDescription: TV Remote sends your button presses to your TV over your home Wi-Fi.
+        NSBonjourServices: [_http._tcp]
         # The TV only speaks plain HTTP on the home network.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

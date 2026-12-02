@@ -42,6 +42,7 @@ struct RemoteView: View {
                 .presentationDetents([.height(210)])
         }
         .task {
+            LocalNetwork.askPermission()
             await tv.connect()
             if !tv.isSetUp { showSetup = true }
         }
