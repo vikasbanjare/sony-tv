@@ -1,8 +1,9 @@
 # TV Remote for iPhone
 
 A remote for a Sony BRAVIA (Google TV or Android TV) in the style of Apple's TV Remote: a big touch
-surface (tap the middle for OK, tap an edge or swipe to move), Back, Home, Play/Pause, Mute, a volume
-rocker, power, typing into the TV's search box, and your apps one tap away.
+surface (swipe to move, keep your finger down to keep going, tap the middle for OK, hold an edge to
+repeat), seek back and forward, Play/Pause, Back, Home, Mute, Input, a volume rocker you can hold,
+power, and Netflix, YouTube, Prime Video and JioHotstar one tap away.
 
 It talks straight to the TV over your Wi-Fi with the TV's own *Simple IP control*. Nothing runs on the TV.
 
@@ -23,6 +24,17 @@ printf '*SEPOWR################\n' | nc -w 2 192.168.1.50 20060
 
 `*SAPOWR0000000000000001` means the TV is on and listening. Nothing back means Simple IP control is off,
 or the TV is in deep standby (switch it on with its own remote).
+
+### App shortcuts
+
+Netflix, YouTube, Prime Video and the other app tiles are opened by this repo's home screen on the TV
+(it listens on port 8642 while the TV is on). Install or update it once from the Mac:
+
+```sh
+cd ~/sony-tv && git pull && sh build.sh && sh install.sh 192.168.1.50
+```
+
+Everything else works without it.
 
 ## 2. Put the app on your iPhone
 

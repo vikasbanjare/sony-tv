@@ -180,6 +180,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         saveConfig(getIntent());
+        RemoteService.start(this); // lets the iPhone remote open apps
         loadFonts();
         scale = getResources().getDisplayMetrics().widthPixels / 1920f;
 

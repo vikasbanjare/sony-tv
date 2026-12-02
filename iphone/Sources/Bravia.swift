@@ -3,7 +3,7 @@ import Network
 
 // One button on the remote, with its code in Sony's Simple IP control (setIrccCode).
 enum RemoteKey {
-    case up, down, left, right, ok, back, home, options, input, volumeUp, volumeDown, mute, play, pause
+    case up, down, left, right, ok, back, home, options, input, volumeUp, volumeDown, mute, play, pause, rewind, forward
 
     var code: Int {
         switch self {
@@ -18,18 +18,35 @@ enum RemoteKey {
         case .volumeUp: return 30
         case .volumeDown: return 31
         case .mute: return 32
+        case .forward: return 77
         case .play: return 78
+        case .rewind: return 79
         case .pause: return 84
         case .input: return 101
         }
     }
 }
 
+// An app tile on the remote: its name, its Android package, and its brand colours (background, text).
 struct TVApp: Identifiable, Hashable {
     let title: String
-    let uri: String
-    let icon: URL?
-    var id: String { uri }
+    let package: String
+    let background: UInt32
+    let foreground: UInt32
+    var id: String { package }
+
+    // The main apps, in the order they're shown when the TV has them.
+    static let known: [TVApp] = [
+        TVApp(title: "Netflix", package: "com.netflix.ninja", background: 0x000000, foreground: 0xE50914),
+        TVApp(title: "YouTube", package: "com.google.android.youtube.tv", background: 0xFF0033, foreground: 0xFFFFFF),
+        TVApp(title: "Prime Video", package: "com.amazon.amazonvideo.livingroom", background: 0x00A8E1, foreground: 0xFFFFFF),
+        TVApp(title: "JioHotstar", package: "in.startv.hotstar", background: 0x0B1957, foreground: 0xFFFFFF),
+        TVApp(title: "Apple TV", package: "com.apple.atve.androidtv.appletv", background: 0x1C1C1E, foreground: 0xFFFFFF),
+        TVApp(title: "SonyLIV", package: "com.sonyliv", background: 0x111111, foreground: 0xF5F5F5),
+        TVApp(title: "Spotify", package: "com.spotify.tv.android", background: 0x1DB954, foreground: 0x000000),
+        TVApp(title: "YT Music", package: "com.google.android.youtube.tvmusic", background: 0x212121, foreground: 0xFF0033),
+    ]
+    static let defaults = Array(known.prefix(4))
 }
 
 enum TVState: Equatable {
@@ -59,17 +76,20 @@ final class Bravia: ObservableObject {
         didSet {
             UserDefaults.standard.set(host, forKey: "host")
             ssip.use(address)
-            apps = []
+            helper.host = address
+            checkedApps = false
         }
     }
     @Published var psk: String {
-        didSet { Keychain.save(psk); apps = [] }
+        didSet { Keychain.save(psk) }
     }
     @Published private(set) var state: TVState = .needsSetup
-    @Published private(set) var apps: [TVApp] = []
+    @Published private(set) var apps: [TVApp] = TVApp.defaults
     @Published private(set) var playing = true
 
     private let ssip = SimpleIP()
+    private let helper = TVHelper()
+    private var checkedApps = false
     private var queue: Task<Void, Never>?
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -79,14 +99,11 @@ final class Bravia: ObservableObject {
         return URLSession(configuration: config)
     }()
 
-    // Shown first, in this order, when the TV has them.
-    private static let favourites = ["Netflix", "YouTube", "Prime Video", "JioHotstar", "Disney+ Hotstar", "Hotstar",
-                                     "Apple TV", "SonyLIV", "Spotify"]
-
     init() {
         host = UserDefaults.standard.string(forKey: "host") ?? "192.168.1.50"
         psk = Keychain.load()
         ssip.use(address)
+        helper.host = address
         ssip.onNotify = { [weak self] command, value in
             guard let self, command == "POWR" else { return }
             self.state = value.hasSuffix("1") ? .on : .standby
@@ -97,7 +114,7 @@ final class Bravia: ObservableObject {
     var isSetUp: Bool { !address.isEmpty }
     var canType: Bool { !psk.isEmpty }
 
-    // Checks the TV answers and whether it's on; with a key, also fetches your apps.
+    // Checks the TV answers and whether it's on, then which of the main apps it has.
     func connect() async {
         guard isSetUp else { state = .needsSetup; return }
         if state != .on && state != .standby { state = .connecting }
@@ -108,7 +125,7 @@ final class Bravia: ObservableObject {
             state = .failed(message(error))
             return
         }
-        if canType && apps.isEmpty {
+        if !checkedApps {
             Task { await self.loadApps() }
         }
     }
@@ -138,8 +155,31 @@ final class Bravia: ObservableObject {
         }
     }
 
+    // Opens an app through our home screen's helper on the TV. A problem shows as a short notice; the
+    // remote buttons keep working either way.
     func open(_ app: TVApp) {
-        enqueue { _ = try await self.call("appControl", "setActiveApp", params: [["uri": app.uri]]) }
+        Task {
+            do {
+                if try await helper.open(app.package) == false {
+                    show("\(app.title) isn't installed on the TV.")
+                }
+            } catch {
+                show("The TV's home screen didn't answer, so apps can't open yet. Update it from the Mac: "
+                     + "cd ~/sony-tv && git pull && sh build.sh && sh install.sh 192.168.1.50")
+            }
+        }
+    }
+
+    @Published private(set) var notice: String?
+    private var noticeTask: Task<Void, Never>?
+
+    private func show(_ text: String) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task {
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            if !Task.isCancelled { self.notice = nil }
+        }
     }
 
     // Types into the text box that has focus on the TV (needs the key).
@@ -202,21 +242,12 @@ final class Bravia: ObservableObject {
         return json?["result"]
     }
 
+    // Shows the main apps the TV actually has, in our order. If the helper isn't there (an older home
+    // screen), the four defaults stay.
     private func loadApps() async {
-        guard let result = (try? await call("appControl", "getApplicationList")) as? [Any],
-              let list = result.first as? [[String: Any]] else { return }
-        let all: [TVApp] = list.compactMap { item in
-            guard let title = item["title"] as? String, let uri = item["uri"] as? String else { return nil }
-            let icon = (item["icon"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
-            return TVApp(title: title, uri: uri, icon: icon)
-        }
-        var picked: [TVApp] = []
-        for name in Self.favourites {
-            if let app = all.first(where: { $0.title.caseInsensitiveCompare(name) == .orderedSame }),
-               !picked.contains(app) {
-                picked.append(app)
-            }
-        }
-        apps = picked.isEmpty ? Array(all.prefix(8)) : picked
+        guard let installed = try? await helper.installedApps() else { return }
+        checkedApps = true
+        let found = TVApp.known.filter { installed[$0.package] != nil }
+        if !found.isEmpty { apps = found }
     }
 }

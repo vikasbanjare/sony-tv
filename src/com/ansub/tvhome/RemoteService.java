@@ -1,0 +1,161 @@
+package com.ansub.tvhome;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.os.Build;
+import android.os.IBinder;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+// Lets the iPhone remote (iphone/) open apps on the TV. The TV's own Simple IP control only sends
+// remote buttons, so the home screen listens on the home network for one-line requests:
+//   apps            → "package<TAB>name" for each app on the TV, then a line with "."
+//   open <package>  → opens that app; answers "ok" or "no"
+//   ping            → "pong"
+// It only opens apps that are on the TV, and only the way their own icon would.
+public final class RemoteService extends Service {
+    static final int PORT = 8642;
+    private static final String CHANNEL = "remote";
+
+    private volatile boolean running;
+    private ServerSocket server;
+
+    // Started by the home screen when it opens, so it's there whenever the TV is on.
+    static void start(Context c) {
+        try {
+            Intent i = new Intent(c, RemoteService.class);
+            if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
+            else c.startService(i);
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        // A foreground service, so Android keeps it while another app plays. TVs don't show the notice.
+        Notification.Builder b;
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.createNotificationChannel(
+                    new NotificationChannel(CHANNEL, "iPhone remote", NotificationManager.IMPORTANCE_MIN));
+            b = new Notification.Builder(this, CHANNEL);
+        } else {
+            b = new Notification.Builder(this);
+        }
+        Notification n = b.setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle("iPhone remote").setOngoing(true).build();
+        try { startForeground(1, n); } catch (Exception ignored) {}
+        running = true;
+        Thread t = new Thread(this::serve, "remote");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        try { if (server != null) server.close(); } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) { return null; }
+
+    private void serve() {
+        while (running) {
+            try (ServerSocket s = new ServerSocket()) {
+                s.setReuseAddress(true);
+                s.bind(new InetSocketAddress(PORT));
+                server = s;
+                while (running) {
+                    final Socket client = s.accept();
+                    Thread t = new Thread(() -> handle(client), "remote-client");
+                    t.setDaemon(true);
+                    t.start();
+                }
+            } catch (Exception e) {
+                if (!running) return;
+                try { Thread.sleep(3000); } catch (InterruptedException ie) { return; }
+            }
+        }
+    }
+
+    private void handle(Socket client) {
+        try (Socket c = client) {
+            c.setSoTimeout(60000);
+            BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
+            OutputStream out = c.getOutputStream();
+            String line;
+            while ((line = in.readLine()) != null) {
+                line = line.trim();
+                String reply;
+                if (line.equals("ping")) {
+                    reply = "pong\n";
+                } else if (line.equals("apps")) {
+                    StringBuilder sb = new StringBuilder();
+                    for (Map.Entry<String, String> e : apps().entrySet())
+                        sb.append(e.getKey()).append('\t').append(e.getValue().replace('\t', ' ').replace('\n', ' ')).append('\n');
+                    reply = sb.append(".\n").toString();
+                } else if (line.startsWith("open ")) {
+                    reply = open(line.substring(5).trim()) ? "ok\n" : "no\n";
+                } else {
+                    reply = "?\n";
+                }
+                out.write(reply.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    // Every app with a TV (or normal) launcher icon: package → name.
+    private Map<String, String> apps() {
+        PackageManager pm = getPackageManager();
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String category : new String[] {Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
+            List<ResolveInfo> list = pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(category), 0);
+            for (ResolveInfo ri : list) {
+                String p = ri.activityInfo.packageName;
+                if (out.containsKey(p) || p.equals(getPackageName())) continue;
+                CharSequence label = ri.loadLabel(pm);
+                out.put(p, label == null ? p : label.toString());
+            }
+        }
+        return out;
+    }
+
+    private boolean open(String pkg) {
+        if (pkg.isEmpty() || pkg.contains(" ")) return false;
+        PackageManager pm = getPackageManager();
+        Intent i = pm.getLeanbackLaunchIntentForPackage(pkg);
+        if (i == null) i = pm.getLaunchIntentForPackage(pkg);
+        if (i == null) return false;
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        try {
+            startActivity(i);
+            Alive.opened(this, pkg);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+}

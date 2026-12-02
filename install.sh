@@ -75,6 +75,10 @@ elif [ -n "$mine" ]; then
   echo "Using your wallpapers ($n sent to the TV). If they don't show, run build.sh first: it packs them into the app."
 fi
 
+# The iPhone remote (iphone/) asks the home screen to open apps; Android lets a home screen do that
+# from the background once it may draw over other apps.
+adb -s "$TV" shell appops set com.ansub.tvhome SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
+
 # Your cat's colours and name, from mycat/cat.json if there is one (see mycat/README.md).
 COAT=""; NAME=""
 if [ -f mycat/cat.json ]; then

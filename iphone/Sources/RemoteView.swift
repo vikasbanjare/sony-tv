@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
 
-// The remote: in the Apple TV Remote style. A big touch surface (tap the middle for OK, tap an edge or
-// swipe to move), then round buttons, with your apps above.
+// The remote, in the Apple TV Remote style: your apps on top, a big touch surface (swipe to move,
+// keep your finger down to keep moving, tap the middle for OK), the playback row, then round buttons.
+// Volume, seeking and the pad's edges repeat while you hold them.
 @MainActor
 struct RemoteView: View {
     @EnvironmentObject private var tv: Bravia
@@ -14,7 +15,7 @@ struct RemoteView: View {
         ZStack {
             LinearGradient(colors: [Color(white: 0.10), .black], startPoint: .top, endPoint: .bottom)
                 .ignoresSafeArea()
-            VStack(spacing: 20) {
+            VStack(spacing: 16) {
                 header
                 if case .failed(let text) = tv.state {
                     Text(text)
@@ -23,16 +24,33 @@ struct RemoteView: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
                 }
-                if !tv.apps.isEmpty { appsRow }
+                appsRow
                 Clickpad { tv.press($0) }
                     .aspectRatio(1, contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                playbackRow
                 buttons
             }
-            .padding(.horizontal, 22)
+            .padding(.horizontal, 20)
             .padding(.top, 8)
-            .padding(.bottom, 14)
+            .padding(.bottom, 12)
+
+            if let notice = tv.notice {
+                VStack {
+                    Spacer()
+                    Text(notice)
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 40)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tv.notice)
         .sheet(isPresented: $showSetup) {
             SetupView().environmentObject(tv)
         }
@@ -91,73 +109,82 @@ struct RemoteView: View {
         }
     }
 
+    // Brand-coloured tiles; one tap opens the app on the TV.
     private var appsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 ForEach(tv.apps) { app in
                     Button {
-                        haptic()
+                        haptic(.medium)
                         tv.open(app)
                     } label: {
-                        VStack(spacing: 6) {
-                            AsyncImage(url: app.icon) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                Text(String(app.title.prefix(1)))
-                                    .font(.title3.bold())
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(Color(white: 0.18))
-                            }
-                            .frame(width: 96, height: 54)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.08)))
-                            Text(app.title)
-                                .font(.caption2)
-                                .lineLimit(1)
-                                .frame(width: 96)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text(app.title)
+                            .font(.system(size: 15, weight: .heavy, design: .rounded))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(Color(hex: app.foreground))
+                            .padding(.horizontal, 10)
+                            .frame(width: 104, height: 56)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color(hex: app.background)))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.12)))
                     }
                     .buttonStyle(Pressable())
                 }
             }
             .padding(.horizontal, 2)
         }
-        .frame(height: 78)
+        .frame(height: 58)
     }
 
-    // Like the Siri Remote: Back and Play/Pause, TV and Mute, the volume rocker, then typing (or Input) and settings.
+    // Seek back, play/pause, seek forward. Hold a seek button to keep seeking.
+    private var playbackRow: some View {
+        HStack(spacing: 14) {
+            RepeatButton(symbol: "backward.fill", width: 96) { tv.press(.rewind) }
+            RoundButton(symbol: "playpause.fill", size: 58) { tv.playPause() }
+            RepeatButton(symbol: "forward.fill", width: 96) { tv.press(.forward) }
+        }
+    }
+
+    // Like the Siri Remote: Back and Mute, TV (home) and Input or typing, the volume rocker, then
+    // Options and settings.
     private var buttons: some View {
         HStack(alignment: .top, spacing: 18) {
-            VStack(spacing: 22) {
+            VStack(spacing: 18) {
                 RoundButton(symbol: "chevron.left") { tv.press(.back) }
-                RoundButton(symbol: "playpause.fill") { tv.playPause() }
-            }
-            VStack(spacing: 22) {
-                RoundButton(symbol: "tv") { tv.press(.home) }
                 RoundButton(symbol: "speaker.slash.fill") { tv.press(.mute) }
             }
-            VolumeRocker(up: { tv.press(.volumeUp) }, down: { tv.press(.volumeDown) })
-            VStack(spacing: 22) {
+            VStack(spacing: 18) {
+                RoundButton(symbol: "tv") { tv.press(.home) }
                 if tv.canType {
                     RoundButton(symbol: "keyboard") { showKeyboard = true }
                 } else {
                     RoundButton(symbol: "rectangle.on.rectangle") { tv.press(.input) }
                 }
+            }
+            VolumeRocker(up: { tv.press(.volumeUp) }, down: { tv.press(.volumeDown) })
+            VStack(spacing: 18) {
+                RoundButton(symbol: "ellipsis") { tv.press(.options) }
                 RoundButton(symbol: "gearshape") { showSetup = true }
             }
         }
     }
 }
 
-// The touch surface. Tap the middle for OK, tap near an edge to move that way, or swipe: one step per
-// 70 points, up to five.
+// The touch surface.
+//   Swipe: moves as your finger moves, one step for every 56 points, so a long swipe goes further.
+//   Tap: the middle is OK; near an edge moves that way.
+//   Hold an edge: keeps moving that way until you let go.
 @MainActor
 struct Clickpad: View {
     let send: (RemoteKey) -> Void
     @State private var glow: CGPoint?
-    @State private var pressed = false
+    @State private var anchor: CGPoint?
+    @State private var moved = false
+    @State private var held = false
+    @State private var repeater: Task<Void, Never>?
+
+    private let step: CGFloat = 56
 
     var body: some View {
         GeometryReader { geo in
@@ -180,22 +207,15 @@ struct Clickpad: View {
                 chevron("chevron.left").position(x: 26, y: size.height / 2)
                 chevron("chevron.right").position(x: size.width - 26, y: size.height / 2)
                 Circle()
-                    .fill(Color.white.opacity(pressed ? 0.35 : 0.14))
+                    .fill(Color.white.opacity(glow != nil ? 0.35 : 0.14))
                     .frame(width: 10, height: 10)
             }
             .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        glow = value.location
-                        pressed = true
-                    }
-                    .onEnded { value in
-                        pressed = false
-                        withAnimation(.easeOut(duration: 0.35)) { glow = nil }
-                        handle(value, in: size)
-                    }
+                    .onChanged { value in changed(value, in: size) }
+                    .onEnded { value in ended(value, in: size) }
             )
         }
     }
@@ -206,25 +226,131 @@ struct Clickpad: View {
             .foregroundStyle(Color.white.opacity(0.28))
     }
 
-    private func handle(_ value: DragGesture.Value, in size: CGSize) {
-        let dx = value.translation.width, dy = value.translation.height
-        if (dx * dx + dy * dy).squareRoot() < 14 {
-            let cx = value.location.x - size.width / 2, cy = value.location.y - size.height / 2
-            if (cx * cx + cy * cy).squareRoot() < min(size.width, size.height) * 0.28 {
-                fire(.ok, .medium)
-            } else {
-                fire(abs(cx) > abs(cy) ? (cx > 0 ? .right : .left) : (cy > 0 ? .down : .up))
-            }
-            return
+    private func changed(_ value: DragGesture.Value, in size: CGSize) {
+        glow = value.location
+        if anchor == nil {
+            anchor = value.startLocation
+            moved = false
+            held = false
+            if let key = edgeKey(at: value.startLocation, in: size) { startRepeat(key) }
         }
-        let key: RemoteKey = abs(dx) > abs(dy) ? (dx > 0 ? .right : .left) : (dy > 0 ? .down : .up)
-        let steps = max(1, min(5, Int(max(abs(dx), abs(dy)) / 70)))
-        for _ in 0..<steps { fire(key) }
+        let distance = hypot(value.translation.width, value.translation.height)
+        if !moved && distance > 12 {
+            moved = true
+            stopRepeat()
+        }
+        guard moved, var at = anchor else { return }
+        let dx = value.location.x - at.x, dy = value.location.y - at.y
+        if abs(dx) >= step && abs(dx) >= abs(dy) {
+            stepOnce(dx > 0 ? .right : .left)
+            at.x += dx > 0 ? step : -step
+            at.y = value.location.y
+        } else if abs(dy) >= step {
+            stepOnce(dy > 0 ? .down : .up)
+            at.y += dy > 0 ? step : -step
+            at.x = value.location.x
+        }
+        anchor = at
     }
 
-    private func fire(_ key: RemoteKey, _ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
-        haptic(style)
+    private func ended(_ value: DragGesture.Value, in size: CGSize) {
+        stopRepeat()
+        let wasTap = !moved && !held
+        let swiped = moved
+        anchor = nil
+        moved = false
+        held = false
+        withAnimation(.easeOut(duration: 0.35)) { glow = nil }
+        if wasTap {
+            if let key = edgeKey(at: value.location, in: size) {
+                stepOnce(key)
+            } else {
+                haptic(.medium)
+                send(.ok)
+            }
+        } else if swiped {
+            // A quick flick that ended before a full step still moves once.
+            let dx = value.translation.width, dy = value.translation.height
+            if max(abs(dx), abs(dy)) < step && hypot(dx, dy) > 24 {
+                stepOnce(abs(dx) > abs(dy) ? (dx > 0 ? .right : .left) : (dy > 0 ? .down : .up))
+            }
+        }
+    }
+
+    // Which way a touch at this point means, or nil for the middle (OK).
+    private func edgeKey(at point: CGPoint, in size: CGSize) -> RemoteKey? {
+        let cx = point.x - size.width / 2, cy = point.y - size.height / 2
+        if hypot(cx, cy) < min(size.width, size.height) * 0.28 { return nil }
+        return abs(cx) > abs(cy) ? (cx > 0 ? .right : .left) : (cy > 0 ? .down : .up)
+    }
+
+    private func stepOnce(_ key: RemoteKey) {
+        tick()
         send(key)
+    }
+
+    private func startRepeat(_ key: RemoteKey) {
+        stopRepeat()
+        repeater = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 420_000_000)
+            while !Task.isCancelled {
+                held = true
+                stepOnce(key)
+                try? await Task.sleep(nanoseconds: 110_000_000)
+            }
+        }
+    }
+
+    private func stopRepeat() {
+        repeater?.cancel()
+        repeater = nil
+    }
+}
+
+// A button that presses once on touch, then keeps pressing while held (volume, seeking).
+@MainActor
+struct RepeatButton: View {
+    let symbol: String
+    var width: CGFloat = 64
+    var height: CGFloat = 52
+    var background = true
+    let action: () -> Void
+
+    @State private var down = false
+    @State private var repeater: Task<Void, Never>?
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: width, height: height)
+            .background(Capsule().fill(background ? Color(white: down ? 0.26 : 0.17) : Color.white.opacity(down ? 0.08 : 0)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(background ? 0.08 : 0)))
+            .contentShape(Capsule())
+            .scaleEffect(down ? 0.94 : 1)
+            .animation(.spring(response: 0.22, dampingFraction: 0.6), value: down)
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard !down else { return }
+                        down = true
+                        haptic()
+                        action()
+                        repeater = Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 420_000_000)
+                            while !Task.isCancelled {
+                                tick()
+                                action()
+                                try? await Task.sleep(nanoseconds: 120_000_000)
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        down = false
+                        repeater?.cancel()
+                        repeater = nil
+                    }
+            )
     }
 }
 
@@ -251,6 +377,7 @@ struct RoundButton: View {
     }
 }
 
+// The tall volume rocker. Hold + or − to keep changing the volume.
 @MainActor
 struct VolumeRocker: View {
     let up: () -> Void
@@ -258,23 +385,10 @@ struct VolumeRocker: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Button {
-                haptic()
-                up()
-            } label: {
-                Image(systemName: "plus").frame(width: 64, height: 74).contentShape(Rectangle())
-            }
+            RepeatButton(symbol: "plus", width: 64, height: 72, background: false, action: up)
             Rectangle().fill(Color.white.opacity(0.08)).frame(width: 30, height: 1)
-            Button {
-                haptic()
-                down()
-            } label: {
-                Image(systemName: "minus").frame(width: 64, height: 74).contentShape(Rectangle())
-            }
+            RepeatButton(symbol: "minus", width: 64, height: 72, background: false, action: down)
         }
-        .font(.system(size: 20, weight: .semibold))
-        .foregroundStyle(.white)
-        .buttonStyle(Pressable())
         .background(Capsule().fill(Color(white: 0.17)))
         .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
     }
@@ -289,7 +403,20 @@ struct Pressable: ButtonStyle {
     }
 }
 
+extension Color {
+    init(hex: UInt32) {
+        self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
+                  blue: Double(hex & 0xFF) / 255)
+    }
+}
+
 @MainActor
 func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
     UIImpactFeedbackGenerator(style: style).impactOccurred()
+}
+
+// A light click for each step while swiping or holding.
+@MainActor
+func tick() {
+    UISelectionFeedbackGenerator().selectionChanged()
 }
