@@ -140,6 +140,10 @@ sh check.sh <TV_IP> --fix cleanup/sony-bravia.txt
 
 Run it again whenever a TV update turns something back on. Apps are turned off, never deleted: `adb shell pm enable <package>` turns one back on. Sony BRAVIA owners: see [docs/sony-bravia.md](docs/sony-bravia.md) for the full walkthrough, including the remote and speed fixes.
 
+## iPhone remote (optional)
+
+An Apple TV Remote-style app for your iPhone that controls a Sony BRAVIA over Wi-Fi: see [iphone/README.md](iphone/README.md).
+
 ## Build it yourself
 
 `build.sh` builds all three apps with plain `aapt2`, `javac`, `d8` and `apksigner`, no Gradle. Needs Java 17 and the Android SDK (platform 34, build-tools 34). `release/` has ready-made builds.

@@ -11,3 +11,5 @@ mycat/cat.*
 shots/
 mycat/wallpaper.*
 mycat/wallpapers/
+iphone/*.xcodeproj/
+iphone/Info.plist
