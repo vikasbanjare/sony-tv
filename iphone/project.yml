@@ -10,6 +10,7 @@ targets:
   TVRemote:
     type: application
     platform: iOS
+    scheme: {}
     sources:
       - path: Sources
     info:

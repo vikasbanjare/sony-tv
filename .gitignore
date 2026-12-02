@@ -13,3 +13,5 @@ mycat/wallpaper.*
 mycat/wallpapers/
 iphone/*.xcodeproj/
 iphone/Info.plist
+iphone/build/
+iphone/build.log
