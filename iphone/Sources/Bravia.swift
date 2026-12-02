@@ -30,17 +30,22 @@ enum RemoteKey {
 // An app tile on the remote: its name, its Android package, and its brand colours (background, text).
 struct TVApp: Identifiable, Hashable {
     let title: String
-    let package: String
+    var package: String
     let background: UInt32
     let foreground: UInt32
-    var id: String { package }
+    var others: [String] = []   // other packages the same app ships as on some TVs
+    var named: String? = nil    // or: an app on the TV whose name contains this
+    var id: String { title }
 
     // The main apps, in the order they're shown when the TV has them.
     static let known: [TVApp] = [
         TVApp(title: "Netflix", package: "com.netflix.ninja", background: 0x000000, foreground: 0xE50914),
-        TVApp(title: "YouTube", package: "com.google.android.youtube.tv", background: 0xFF0033, foreground: 0xFFFFFF),
-        TVApp(title: "Prime Video", package: "com.amazon.amazonvideo.livingroom", background: 0x00A8E1, foreground: 0xFFFFFF),
-        TVApp(title: "JioHotstar", package: "in.startv.hotstar", background: 0x0B1957, foreground: 0xFFFFFF),
+        TVApp(title: "YouTube", package: "com.google.android.youtube.tv", background: 0xFF0033, foreground: 0xFFFFFF,
+              others: ["com.google.android.youtube.googletv"], named: "youtube"),
+        TVApp(title: "Prime Video", package: "com.amazon.amazonvideo.livingroom", background: 0x00A8E1, foreground: 0xFFFFFF,
+              others: ["com.amazon.avod.thirdpartyclient"], named: "prime video"),
+        TVApp(title: "JioHotstar", package: "in.startv.hotstartvonly", background: 0x0B1957, foreground: 0xFFFFFF,
+              others: ["in.startv.hotstar", "in.startv.hotstar.dplus.tv"], named: "hotstar"),
         TVApp(title: "Apple TV", package: "com.apple.atve.androidtv.appletv", background: 0x1C1C1E, foreground: 0xFFFFFF),
         TVApp(title: "SonyLIV", package: "com.sonyliv", background: 0x111111, foreground: 0xF5F5F5),
         TVApp(title: "Spotify", package: "com.spotify.tv.android", background: 0x1DB954, foreground: 0x000000),
@@ -77,7 +82,6 @@ final class Bravia: ObservableObject {
             UserDefaults.standard.set(host, forKey: "host")
             ssip.use(address)
             helper.host = address
-            checkedApps = false
         }
     }
     @Published var psk: String {
@@ -91,7 +95,6 @@ final class Bravia: ObservableObject {
 
     private let ssip = SimpleIP()
     private let helper = TVHelper()
-    private var checkedApps = false
     private var queue: Task<Void, Never>?
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -128,9 +131,7 @@ final class Bravia: ObservableObject {
             state = .failed(message(error))
             return
         }
-        if !checkedApps {
-            Task { await self.loadApps() }
-        }
+        Task { await self.loadApps() }
     }
 
     // When the app goes to the background: drop the connection; it reconnects on the next press.
@@ -245,12 +246,21 @@ final class Bravia: ObservableObject {
         return json?["result"]
     }
 
-    // Shows the main apps the TV actually has, in our order. If the helper isn't there (an older home
-    // screen), the four defaults stay.
+    // Shows the main apps the TV actually has, in our order, with the package each one has on this TV,
+    // then fetches any logo the iPhone doesn't have yet. Runs on every connect, so a logo that failed
+    // once comes the next time. If the helper isn't there (an older home screen), the defaults stay.
     private func loadApps() async {
         guard let installed = try? await helper.installedApps() else { return }
-        checkedApps = true
-        let found = TVApp.known.filter { installed[$0.package] != nil }
+        var found: [TVApp] = []
+        for var app in TVApp.known {
+            let byName = app.named.flatMap { word in
+                installed.first { $0.value.lowercased().contains(word) && !$0.value.lowercased().contains("music")
+                    && !$0.value.lowercased().contains("kids") }?.key
+            }
+            guard let package = ([app.package] + app.others).first(where: { installed[$0] != nil }) ?? byName else { continue }
+            app.package = package
+            found.append(app)
+        }
         if !found.isEmpty { apps = found }
         for app in apps where logos[app.package] == nil {
             if let data = try? await helper.icon(app.package) {
