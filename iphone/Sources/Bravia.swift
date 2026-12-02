@@ -1,43 +1,26 @@
 import Foundation
+import Network
 
-// One button on the remote: the name the TV gives it, and Sony's usual code in case the TV doesn't
-// list it. The TV's own list (getRemoteControllerInfo) wins when it has one.
-enum RemoteKey: CaseIterable {
-    case up, down, left, right, ok, back, home, volumeUp, volumeDown, mute, play, pause, powerOff
+// One button on the remote, with its code in Sony's Simple IP control (setIrccCode).
+enum RemoteKey {
+    case up, down, left, right, ok, back, home, options, input, volumeUp, volumeDown, mute, play, pause
 
-    var tvName: String {
+    var code: Int {
         switch self {
-        case .up: return "Up"
-        case .down: return "Down"
-        case .left: return "Left"
-        case .right: return "Right"
-        case .ok: return "Confirm"
-        case .back: return "Return"
-        case .home: return "Home"
-        case .volumeUp: return "VolumeUp"
-        case .volumeDown: return "VolumeDown"
-        case .mute: return "Mute"
-        case .play: return "Play"
-        case .pause: return "Pause"
-        case .powerOff: return "PowerOff"
-        }
-    }
-
-    var fallbackCode: String {
-        switch self {
-        case .up: return "AAAAAQAAAAEAAAB0Aw=="
-        case .down: return "AAAAAQAAAAEAAAB1Aw=="
-        case .left: return "AAAAAQAAAAEAAAA0Aw=="
-        case .right: return "AAAAAQAAAAEAAAAzAw=="
-        case .ok: return "AAAAAQAAAAEAAABlAw=="
-        case .back: return "AAAAAgAAAJcAAAAjAw=="
-        case .home: return "AAAAAQAAAAEAAABgAw=="
-        case .volumeUp: return "AAAAAQAAAAEAAAASAw=="
-        case .volumeDown: return "AAAAAQAAAAEAAAATAw=="
-        case .mute: return "AAAAAQAAAAEAAAAUAw=="
-        case .play: return "AAAAAgAAAJcAAAAaAw=="
-        case .pause: return "AAAAAgAAAJcAAAAZAw=="
-        case .powerOff: return "AAAAAQAAAAEAAAAvAw=="
+        case .home: return 6
+        case .options: return 7
+        case .back: return 8
+        case .up: return 9
+        case .down: return 10
+        case .right: return 11
+        case .left: return 12
+        case .ok: return 13
+        case .volumeUp: return 30
+        case .volumeDown: return 31
+        case .mute: return 32
+        case .play: return 78
+        case .pause: return 84
+        case .input: return 101
         }
     }
 }
@@ -67,23 +50,26 @@ enum BraviaError: LocalizedError {
     }
 }
 
-// Talks to a Sony BRAVIA over the home network, with its own "IP control":
-//   buttons   POST http://<tv>/sony/IRCC          (the same codes as the infrared remote)
-//   the rest  POST http://<tv>/sony/<service>     (JSON: power, the app list, opening an app, typing)
-// Every request carries the pre-shared key set on the TV, in the X-Auth-PSK header.
+// Controls a Sony BRAVIA over the home network.
+//   Buttons, power, volume: Simple IP control (TCP port 20060, no key). See SimpleIP.
+//   Your apps and typing: the TV's web control, only when a pre-shared key is set on the TV and here.
 @MainActor
 final class Bravia: ObservableObject {
     @Published var host: String {
-        didSet { UserDefaults.standard.set(host, forKey: "host"); forget() }
+        didSet {
+            UserDefaults.standard.set(host, forKey: "host")
+            ssip.use(address)
+            apps = []
+        }
     }
     @Published var psk: String {
-        didSet { Keychain.save(psk); forget() }
+        didSet { Keychain.save(psk); apps = [] }
     }
     @Published private(set) var state: TVState = .needsSetup
     @Published private(set) var apps: [TVApp] = []
     @Published private(set) var playing = true
 
-    private var codes: [String: String] = [:]
+    private let ssip = SimpleIP()
     private var queue: Task<Void, Never>?
     private let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -100,42 +86,41 @@ final class Bravia: ObservableObject {
     init() {
         host = UserDefaults.standard.string(forKey: "host") ?? "192.168.1.50"
         psk = Keychain.load()
+        ssip.use(address)
+        ssip.onNotify = { [weak self] command, value in
+            guard let self, command == "POWR" else { return }
+            self.state = value.hasSuffix("1") ? .on : .standby
+        }
     }
 
-    var isSetUp: Bool {
-        !host.trimmingCharacters(in: .whitespaces).isEmpty && !psk.isEmpty
-    }
+    private var address: String { host.trimmingCharacters(in: .whitespaces) }
+    var isSetUp: Bool { !address.isEmpty }
+    var canType: Bool { !psk.isEmpty }
 
-    private func forget() {
-        codes = [:]
-        apps = []
-    }
-
-    // Checks the TV answers, whether it's on, and fetches its button codes and apps once.
+    // Checks the TV answers and whether it's on; with a key, also fetches your apps.
     func connect() async {
         guard isSetUp else { state = .needsSetup; return }
         if state != .on && state != .standby { state = .connecting }
         do {
-            let result = try await call("system", "getPowerStatus")
-            let status = ((result as? [Any])?.first as? [String: Any])?["status"] as? String
-            state = status == "active" ? .on : .standby
+            let power = try await ssip.enquire("POWR")
+            state = power.hasSuffix("1") ? .on : .standby
         } catch {
             state = .failed(message(error))
             return
         }
-        // The button codes and the app list come in the background, so Connect finishes as soon as
-        // the TV has answered.
-        if codes.isEmpty || apps.isEmpty {
-            Task {
-                if self.codes.isEmpty { await self.loadCodes() }
-                if self.apps.isEmpty { await self.loadApps() }
-            }
+        if canType && apps.isEmpty {
+            Task { await self.loadApps() }
         }
     }
 
+    // When the app goes to the background: drop the connection; it reconnects on the next press.
+    func disconnect() {
+        ssip.close(BraviaError.noAnswer)
+    }
+
     func press(_ key: RemoteKey) {
-        let code = codes[key.tvName] ?? key.fallbackCode
-        enqueue { try await self.ircc(code) }
+        let parameter = Self.padded(key.code)
+        enqueue { try await self.ssip.control("IRCC", parameter) }
     }
 
     // Sony's remote has separate Play and Pause buttons, so this alternates between them.
@@ -144,23 +129,27 @@ final class Bravia: ObservableObject {
         playing.toggle()
     }
 
+    // Off goes to standby. On works from standby when the TV keeps its network on (Remote start).
+    func power() {
+        let turnOn = state != .on
+        enqueue {
+            try await self.ssip.control("POWR", turnOn ? "0000000000000001" : "0000000000000000")
+            self.state = turnOn ? .on : .standby
+        }
+    }
+
     func open(_ app: TVApp) {
         enqueue { _ = try await self.call("appControl", "setActiveApp", params: [["uri": app.uri]]) }
     }
 
-    // Types into the text box that has focus on the TV.
+    // Types into the text box that has focus on the TV (needs the key).
     func type(_ text: String) {
         enqueue { _ = try await self.call("appControl", "setTextForm", params: [text]) }
     }
 
-    // Off goes to standby. On works from standby when "Remote start" is turned on in the TV's settings.
-    func power() {
-        let turnOn = state != .on
-        enqueue {
-            _ = try await self.call("system", "setPowerStatus", params: [["status": turnOn]])
-            self.state = turnOn ? .on : .standby
-            if turnOn, self.apps.isEmpty { await self.loadApps() }
-        }
+    private static func padded(_ number: Int) -> String {
+        let digits = String(number)
+        return String(repeating: "0", count: max(0, 16 - digits.count)) + digits
     }
 
     // One request at a time, in order, so quick presses reach the TV in the order they were made.
@@ -177,28 +166,33 @@ final class Bravia: ObservableObject {
         }
     }
 
-    // MARK: - Requests
-
-    private func ircc(_ code: String) async throws {
-        let body = "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
-            + "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body>"
-            + "<u:X_SendIRCC xmlns:u=\"urn:schemas-sony-com:service:IRCC:1\"><IRCCCode>\(code)</IRCCCode></u:X_SendIRCC>"
-            + "</s:Body></s:Envelope>"
-        var request = try makeRequest("IRCC")
-        request.setValue("text/xml; charset=UTF-8", forHTTPHeaderField: "Content-Type")
-        request.setValue("\"urn:schemas-sony-com:service:IRCC:1#X_SendIRCC\"", forHTTPHeaderField: "SOAPACTION")
-        request.httpBody = Data(body.utf8)
-        let (_, response) = try await session.data(for: request)
-        try check(response)
+    private func message(_ error: Error) -> String {
+        if let error = error as? BraviaError { return error.errorDescription ?? "Something went wrong." }
+        if let error = error as? NWError, case .posix(let code) = error, code == .ECONNREFUSED {
+            return "The TV turned the app away. On the TV, turn on Simple IP control "
+                + "(Settings → Network & Internet → Home network → IP control)."
+        }
+        if error is NWError || error is URLError {
+            return "Can't reach the TV at \(address). Is the TV on, is this iPhone on the same Wi-Fi, and is Local "
+                + "Network on for TV Remote (Settings → Privacy & Security → Local Network)?"
+        }
+        return error.localizedDescription
     }
 
+    // MARK: - The TV's web control (with the pre-shared key)
+
     private func call(_ service: String, _ method: String, params: [Any] = [], version: String = "1.0") async throws -> Any? {
-        var request = try makeRequest(service)
+        guard let url = URL(string: "http://\(address)/sony/\(service)") else { throw BraviaError.noAnswer }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(psk, forHTTPHeaderField: "X-Auth-PSK")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let payload: [String: Any] = ["method": method, "id": 1, "params": params, "version": version]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, response) = try await session.data(for: request)
-        try check(response)
+        guard let http = response as? HTTPURLResponse else { throw BraviaError.noAnswer }
+        if http.statusCode == 403 || http.statusCode == 401 { throw BraviaError.wrongKey }
+        guard (200..<300).contains(http.statusCode) else { throw BraviaError.http(http.statusCode) }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if let error = json?["error"] as? [Any] {
             let code = error.first as? Int ?? 0
@@ -206,44 +200,6 @@ final class Bravia: ObservableObject {
             throw BraviaError.api(code, error.count > 1 ? "\(error[1])" : "error")
         }
         return json?["result"]
-    }
-
-    private func makeRequest(_ service: String) throws -> URLRequest {
-        let address = host.trimmingCharacters(in: .whitespaces)
-        guard let url = URL(string: "http://\(address)/sony/\(service)") else { throw BraviaError.noAnswer }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue(psk, forHTTPHeaderField: "X-Auth-PSK")
-        return request
-    }
-
-    private func check(_ response: URLResponse) throws {
-        guard let http = response as? HTTPURLResponse else { throw BraviaError.noAnswer }
-        if http.statusCode == 403 || http.statusCode == 401 { throw BraviaError.wrongKey }
-        guard (200..<300).contains(http.statusCode) else { throw BraviaError.http(http.statusCode) }
-    }
-
-    private func message(_ error: Error) -> String {
-        if let error = error as? BraviaError { return error.errorDescription ?? "Something went wrong." }
-        if let error = error as? URLError {
-            switch error.code {
-            case .notConnectedToInternet:
-                return "TV Remote isn't allowed on your Wi-Fi. On the iPhone: Settings → TV Remote → Local Network → On."
-            case .timedOut, .cannotConnectToHost, .cannotFindHost, .networkConnectionLost:
-                return "Can't reach the TV at \(host). Is this iPhone on the same Wi-Fi as the TV, and is IP control on?"
-            default:
-                break
-            }
-        }
-        return error.localizedDescription
-    }
-
-    private func loadCodes() async {
-        guard let result = (try? await call("system", "getRemoteControllerInfo")) as? [Any],
-              result.count > 1, let list = result[1] as? [[String: Any]] else { return }
-        for item in list {
-            if let name = item["name"] as? String, let value = item["value"] as? String { codes[name] = value }
-        }
     }
 
     private func loadApps() async {

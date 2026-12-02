@@ -17,15 +17,15 @@ struct SetupView: View {
                         .keyboardType(.numbersAndPunctuation)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("Pre-shared key", text: $key)
+                    SecureField("Pre-shared key (optional)", text: $key)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: {
                     Text("Your TV")
                 } footer: {
-                    Text("On the TV: Settings → Network & Internet → Home network → IP control. Set Authentication to "
-                         + "\"Normal and Pre-Shared Key\", type a key there, and the same key here. Turn on Remote start "
-                         + "too, so the power button can switch the TV on.")
+                    Text("On the TV: Settings → Network & Internet → Home network → IP control → Simple IP control: On. "
+                         + "That's all the buttons need. A pre-shared key, if your TV offers one there, adds your apps and "
+                         + "typing. Turn on Remote start too, so the power button can switch the TV on.")
                 }
                 Section {
                     Button {
@@ -37,7 +37,7 @@ struct SetupView: View {
                             if testing { ProgressView() }
                         }
                     }
-                    .disabled(host.isEmpty || key.isEmpty || testing)
+                    .disabled(host.trimmingCharacters(in: .whitespaces).isEmpty || testing)
                     status
                 }
             }

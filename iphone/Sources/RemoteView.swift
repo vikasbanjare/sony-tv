@@ -48,6 +48,7 @@ struct RemoteView: View {
         }
         .onChange(of: phase) { _, now in
             if now == .active { Task { await tv.connect() } }
+            if now == .background { tv.disconnect() }
         }
     }
 
@@ -126,7 +127,7 @@ struct RemoteView: View {
         .frame(height: 78)
     }
 
-    // Like the Siri Remote: Back and Play/Pause, TV and Mute, the volume rocker, then typing and settings.
+    // Like the Siri Remote: Back and Play/Pause, TV and Mute, the volume rocker, then typing (or Input) and settings.
     private var buttons: some View {
         HStack(alignment: .top, spacing: 18) {
             VStack(spacing: 22) {
@@ -139,7 +140,11 @@ struct RemoteView: View {
             }
             VolumeRocker(up: { tv.press(.volumeUp) }, down: { tv.press(.volumeDown) })
             VStack(spacing: 22) {
-                RoundButton(symbol: "keyboard") { showKeyboard = true }
+                if tv.canType {
+                    RoundButton(symbol: "keyboard") { showKeyboard = true }
+                } else {
+                    RoundButton(symbol: "rectangle.on.rectangle") { tv.press(.input) }
+                }
                 RoundButton(symbol: "gearshape") { showSetup = true }
             }
         }
