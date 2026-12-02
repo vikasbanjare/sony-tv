@@ -182,7 +182,10 @@ struct RemoteView: View {
 }
 
 // The touch surface.
-//   Swipe: moves as your finger moves, one step for every 56 points, so a long swipe goes further.
+//   Swipe: the first move goes as soon as the finger starts moving (so short flicks always count), in
+//   the direction it started; then one more step for every 48 points along that same direction, so a
+//   long swipe goes further and can come back. Locking the direction stops a thumb's natural curve on
+//   a sideways swipe from turning into up or down.
 //   Tap: the middle is OK; near an edge moves that way.
 //   Hold an edge: keeps moving that way until you let go.
 @MainActor
@@ -193,8 +196,10 @@ struct Clickpad: View {
     @State private var moved = false
     @State private var held = false
     @State private var repeater: Task<Void, Never>?
+    @State private var lock: Lock?
 
-    private let step: CGFloat = 56
+    private enum Lock { case sideways, upDown }
+    private let step: CGFloat = 48
 
     var body: some View {
         GeometryReader { geo in
@@ -242,23 +247,34 @@ struct Clickpad: View {
             anchor = value.startLocation
             moved = false
             held = false
+            lock = nil
             if let key = edgeKey(at: value.startLocation, in: size) { startRepeat(key) }
         }
-        let distance = hypot(value.translation.width, value.translation.height)
-        if !moved && distance > 12 {
+        let t = value.translation
+        if !moved {
+            guard hypot(t.width, t.height) > 14 else { return }
             moved = true
             stopRepeat()
+            let sideways = abs(t.width) >= abs(t.height)
+            lock = sideways ? .sideways : .upDown
+            stepOnce(sideways ? (t.width > 0 ? .right : .left) : (t.height > 0 ? .down : .up))
+            anchor = value.location
+            return
         }
-        guard moved, var at = anchor else { return }
-        let dx = value.location.x - at.x, dy = value.location.y - at.y
-        if abs(dx) >= step && abs(dx) >= abs(dy) {
-            stepOnce(dx > 0 ? .right : .left)
-            at.x += dx > 0 ? step : -step
-            at.y = value.location.y
-        } else if abs(dy) >= step {
-            stepOnce(dy > 0 ? .down : .up)
-            at.y += dy > 0 ? step : -step
-            at.x = value.location.x
+        guard let lock, var at = anchor else { return }
+        switch lock {
+        case .sideways:
+            let dx = value.location.x - at.x
+            if abs(dx) >= step {
+                stepOnce(dx > 0 ? .right : .left)
+                at.x += dx > 0 ? step : -step
+            }
+        case .upDown:
+            let dy = value.location.y - at.y
+            if abs(dy) >= step {
+                stepOnce(dy > 0 ? .down : .up)
+                at.y += dy > 0 ? step : -step
+            }
         }
         anchor = at
     }
@@ -266,24 +282,17 @@ struct Clickpad: View {
     private func ended(_ value: DragGesture.Value, in size: CGSize) {
         stopRepeat()
         let wasTap = !moved && !held
-        let swiped = moved
         anchor = nil
         moved = false
         held = false
+        lock = nil
         withAnimation(.easeOut(duration: 0.35)) { glow = nil }
-        if wasTap {
-            if let key = edgeKey(at: value.location, in: size) {
-                stepOnce(key)
-            } else {
-                haptic(.medium)
-                send(.ok)
-            }
-        } else if swiped {
-            // A quick flick that ended before a full step still moves once.
-            let dx = value.translation.width, dy = value.translation.height
-            if max(abs(dx), abs(dy)) < step && hypot(dx, dy) > 24 {
-                stepOnce(abs(dx) > abs(dy) ? (dx > 0 ? .right : .left) : (dy > 0 ? .down : .up))
-            }
+        guard wasTap else { return }
+        if let key = edgeKey(at: value.location, in: size) {
+            stepOnce(key)
+        } else {
+            haptic(.medium)
+            send(.ok)
         }
     }
 
