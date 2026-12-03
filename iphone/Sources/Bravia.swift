@@ -140,14 +140,17 @@ final class Bravia: ObservableObject {
     }
 
     func press(_ key: RemoteKey) {
-        let parameter = Self.padded(key.code)
+        let parameter = key.parameter
         enqueue { try await self.ssip.control("IRCC", parameter) }
     }
 
     // Sony's remote has separate Play and Pause buttons, so this alternates between them.
     func playPause() {
+        // Shared with the Lock Screen and Siri actions, so they all alternate together.
+        playing = UserDefaults.standard.object(forKey: "playing") as? Bool ?? playing
         press(playing ? .pause : .play)
         playing.toggle()
+        UserDefaults.standard.set(playing, forKey: "playing")
     }
 
     // Off goes to standby. On works from standby when the TV keeps its network on (Remote start).
@@ -191,10 +194,6 @@ final class Bravia: ObservableObject {
         enqueue { _ = try await self.call("appControl", "setTextForm", params: [text]) }
     }
 
-    private static func padded(_ number: Int) -> String {
-        let digits = String(number)
-        return String(repeating: "0", count: max(0, 16 - digits.count)) + digits
-    }
 
     // One request at a time, in order, so quick presses reach the TV in the order they were made.
     private func enqueue(_ work: @escaping @MainActor () async throws -> Void) {
