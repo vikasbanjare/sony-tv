@@ -161,6 +161,12 @@ final class Bravia: ObservableObject {
         enqueue { try await self.ssip.control("IRCC", parameter) }
     }
 
+    // Turns the volume up (positive) or down (negative) by that many steps, from a swipe on the card.
+    func stepVolume(_ steps: Int) {
+        guard steps != 0 else { return }
+        for _ in 0..<abs(steps) { press(steps > 0 ? .volumeUp : .volumeDown) }
+    }
+
     // Sony's remote has separate Play and Pause buttons, so this alternates between them.
     func playPause() {
         // Shared with the Lock Screen and Siri actions, so they all alternate together.

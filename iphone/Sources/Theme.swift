@@ -1,10 +1,13 @@
 import SwiftUI
+import UIKit
 
 // The look: soft grey with big white cards in light mode, deep-green frosted glass in dark mode,
 // a glowing green → lime → orange gradient for the volume card, numbers drawn in LED-style dots,
 // and a neon green accent. It follows the iPhone's Light/Dark setting.
 enum Theme {
     static let neon = Color(hex: 0x34E065)
+    // One corner radius for every card, so they line up as a family.
+    static let radius: CGFloat = 30
 
     static func ink(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? .white : Color(hex: 0x1C1C1E)
@@ -38,6 +41,7 @@ struct Backdrop: View {
                 StillBackdrop()
             }
         }
+        .overlay(Grain().opacity(scheme == .dark ? 0.35 : 0.25).allowsHitTesting(false))
         .ignoresSafeArea()
     }
 
@@ -133,6 +137,30 @@ struct FrostedGlass<S: Shape>: ViewModifier {
                                                  startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 16, y: 8)
     }
+}
+
+// Fine film grain, laid over gradients so they feel printed rather than flat.
+struct Grain: View {
+    var body: some View {
+        Image(uiImage: Grain.texture)
+            .resizable(resizingMode: .tile)
+            .blendMode(.overlay)
+    }
+
+    static let texture: UIImage = {
+        let side = 160
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { context in
+            for y in 0..<side {
+                for x in 0..<side {
+                    let v = CGFloat.random(in: 0...1)
+                    UIColor(white: v > 0.5 ? 1 : 0, alpha: abs(v - 0.5) * 0.55).setFill()
+                    context.fill(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+        }
+    }()
 }
 
 // The glowing gradient behind the volume card.
