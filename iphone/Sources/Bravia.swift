@@ -89,7 +89,7 @@ final class Bravia: ObservableObject {
     }
     @Published private(set) var state: TVState = .needsSetup
     @Published private(set) var apps: [TVApp] = TVApp.defaults
-    // Each app's real logo (its TV banner), fetched from the TV once and kept on the iPhone.
+    // Each app's real icon (square, from the TV; its banner on older home screens), fetched once and kept.
     @Published private(set) var logos: [String: Data] = [:]
     @Published private(set) var playing = true
     // The TV's volume (0-100) and mute, as the TV reports them; nil until it has answered.
@@ -279,7 +279,9 @@ final class Bravia: ObservableObject {
         }
         if !found.isEmpty { apps = found }
         for app in apps where logos[app.package] == nil {
-            if let data = try? await helper.icon(app.package) {
+            let square = (try? await helper.appIcon(app.package)) ?? nil
+            let banner = square == nil ? ((try? await helper.icon(app.package)) ?? nil) : nil
+            if let data = square ?? banner {
                 logos[app.package] = data
                 Self.cacheLogo(data, for: app.package)
             }
@@ -287,7 +289,7 @@ final class Bravia: ObservableObject {
     }
 
     private static var logoFolder: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("logos", isDirectory: true)
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("app-icons", isDirectory: true)
     }
 
     private static func cachedLogos() -> [String: Data] {

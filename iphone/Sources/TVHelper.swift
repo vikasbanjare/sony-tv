@@ -6,6 +6,7 @@ import Network
 //   "apps"            → "package<TAB>name" lines, then "."
 //   "open <package>"  → "ok" or "no"
 //   "icon <package>"  → the app's own TV banner (its logo) as base64 PNG, or "-"
+//   "appicon <package>" → the app's square icon as base64 PNG, or "-"
 @MainActor
 final class TVHelper {
     static let port: NWEndpoint.Port = 8642
@@ -24,6 +25,13 @@ final class TVHelper {
     func open(_ package: String) async throws -> Bool {
         let answer = try await request("open \(package)", until: "\n")
         return answer.hasPrefix("ok")
+    }
+
+    // The app's square icon (newer home screens), for an iPhone-style rounded icon.
+    func appIcon(_ package: String) async throws -> Data? {
+        let answer = try await request("appicon \(package)", until: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard answer != "-", answer != "?", !answer.isEmpty else { return nil }
+        return Data(base64Encoded: answer)
     }
 
     func icon(_ package: String) async throws -> Data? {

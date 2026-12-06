@@ -80,7 +80,8 @@ struct RemoteView: View {
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.secondary)
                 Text("Sony BRAVIA")
-                    .font(.system(size: 28, weight: .light))
+                    .font(.system(size: 30, weight: .semibold))
+                    .tracking(-0.4)
                     .foregroundStyle(Theme.ink(scheme))
             }
             Spacer()
@@ -120,43 +121,32 @@ struct RemoteView: View {
         }
     }
 
-    // Each app's real logo from the TV; until it arrives, a tile in the app's colours. Tap to open.
+    // A glass dock of your apps, each as an iPhone-style rounded icon with its name. The icons are the
+    // apps' own, sent by the TV. Tap to open on the TV.
     private var appsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 14) {
                 ForEach(tv.apps) { app in
                     Button {
                         haptic(.medium)
                         tv.open(app)
                     } label: {
-                        ZStack {
-                            if let data = tv.logos[app.package], let image = UIImage(data: data) {
-                                Image(uiImage: image)
-                                    .resizable()
-                                    .scaledToFill()
-                            } else {
-                                Color(hex: app.background)
-                                Text(app.title)
-                                    .font(.system(size: 15, weight: .heavy, design: .rounded))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
-                                    .foregroundStyle(Color(hex: app.foreground))
-                                    .padding(.horizontal, 10)
-                            }
+                        VStack(spacing: 6) {
+                            AppIcon(app: app, data: tv.logos[app.package])
+                            Text(app.title)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Theme.ink(scheme).opacity(0.75))
+                                .lineLimit(1)
+                                .frame(width: 66)
                         }
-                        .frame(width: 100, height: 56)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.white.opacity(scheme == .dark ? 0.12 : 0.7), lineWidth: 1))
-                        .shadow(color: .black.opacity(scheme == .dark ? 0.3 : 0.08), radius: 8, y: 4)
                     }
                     .buttonStyle(Pressable())
                 }
             }
-            .padding(.horizontal, 2)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .frame(height: 68)
+        .surface(28)
     }
 
     // Seek back, play/pause (the green pill), seek forward. Hold a seek button to keep seeking.
@@ -171,8 +161,8 @@ struct RemoteView: View {
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(Color.black.opacity(0.85))
                     .frame(width: 110, height: 54)
-                    .background(Capsule().fill(Theme.neon))
-                    .shadow(color: Theme.neon.opacity(0.45), radius: 12, y: 4)
+                    .liquidGlass(in: Capsule(), interactive: true, tint: Theme.neon)
+                    .shadow(color: Theme.neon.opacity(0.4), radius: 14, y: 4)
             }
             .buttonStyle(Pressable())
             RepeatButton(symbol: "forward.fill", width: 92, height: 54) { tv.press(.forward) }
@@ -230,10 +220,15 @@ struct VolumeCard: View {
             }
         }
         .padding(18)
-        .frame(height: 150)
+        .frame(height: 140)
         .background(Glow().saturation(muted ? 0.1 : 1))
+        // light catching the top of the glass, and a bright rim fading down the sides
+        .overlay(LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0)], startPoint: .top, endPoint: .center)
+            .allowsHitTesting(false))
         .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous)
+            .strokeBorder(LinearGradient(colors: [.white.opacity(0.85), .white.opacity(0.15)], startPoint: .top, endPoint: .bottom),
+                          lineWidth: 1))
         .shadow(color: Color(hex: 0x7FBF3A).opacity(muted ? 0 : 0.35), radius: 22, y: 10)
         .animation(.easeOut(duration: 0.3), value: muted)
     }
@@ -265,10 +260,7 @@ struct Clickpad: View {
             let size = geo.size
             let ink = Theme.ink(scheme)
             ZStack {
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
-                    .fill(scheme == .dark
-                          ? AnyShapeStyle(.ultraThinMaterial)
-                          : AnyShapeStyle(LinearGradient(colors: [.white, Color(hex: 0xF3F3F1)], startPoint: .top, endPoint: .bottom)))
+                Color.clear
                 // a faint grid of dots, like the dot numbers
                 Canvas { context, area in
                     var y: CGFloat = 14
@@ -300,9 +292,7 @@ struct Clickpad: View {
                     .frame(width: 10, height: 10)
             }
             .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 34, style: .continuous)
-                .strokeBorder(scheme == .dark ? Color.white.opacity(0.10) : Color.white, lineWidth: 1))
-            .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 20, y: 10)
+            .liquidGlass(in: RoundedRectangle(cornerRadius: 34, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -422,9 +412,7 @@ struct RepeatButton: View {
             .font(.system(size: 19, weight: .semibold))
             .foregroundStyle(glass ? Color.white : Theme.ink(scheme))
             .frame(width: width, height: height)
-            .background(Capsule().fill(glass ? Color.white.opacity(down ? 0.40 : 0.24) : Theme.key(scheme, pressed: down)))
-            .overlay(Capsule().strokeBorder(glass ? Color.white.opacity(0.5) : Theme.keyStroke(scheme), lineWidth: 1))
-            .shadow(color: .black.opacity(glass ? 0 : (scheme == .dark ? 0.3 : 0.07)), radius: 10, y: 4)
+            .liquidGlass(in: Capsule(), interactive: true, tint: glass ? Color.white.opacity(0.12) : nil)
             .contentShape(Capsule())
             .scaleEffect(down ? 0.94 : 1)
             .animation(.spring(response: 0.22, dampingFraction: 0.6), value: down)
@@ -471,9 +459,7 @@ struct RoundButton: View {
                 .font(.system(size: size * 0.36, weight: .semibold))
                 .foregroundStyle(tint ?? Theme.ink(scheme))
                 .frame(width: size, height: size)
-                .background(Circle().fill(Theme.key(scheme)))
-                .overlay(Circle().strokeBorder(Theme.keyStroke(scheme), lineWidth: 1))
-                .shadow(color: .black.opacity(scheme == .dark ? 0.3 : 0.07), radius: 10, y: 4)
+                .liquidGlass(in: Circle(), interactive: true)
         }
         .buttonStyle(Pressable())
     }
@@ -497,4 +483,35 @@ func haptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
 @MainActor
 func tick() {
     UISelectionFeedbackGenerator().selectionChanged()
+}
+
+// An app's icon, rounded like an iPhone icon. Square icons fill it; a wide TV banner (older home
+// screens) sits centred on the app's colour; with nothing yet, the app's initial on its colour.
+@MainActor
+struct AppIcon: View {
+    let app: TVApp
+    let data: Data?
+
+    var body: some View {
+        ZStack {
+            Color(hex: app.background)
+            if let data, let image = UIImage(data: data) {
+                if abs(image.size.width - image.size.height) < 2 {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Image(uiImage: image).resizable().scaledToFit().padding(4)
+                }
+            } else {
+                Text(String(app.title.prefix(1)))
+                    .font(.system(size: 26, weight: .black, design: .rounded))
+                    .foregroundStyle(Color(hex: app.foreground))
+            }
+        }
+        .frame(width: 60, height: 60)
+        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous)
+            .strokeBorder(LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom),
+                          lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+    }
 }

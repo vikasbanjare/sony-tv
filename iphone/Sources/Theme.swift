@@ -21,9 +21,51 @@ enum Theme {
     }
 }
 
-// The page behind everything: soft light grey with faint green and peach glows, or near-black with
-// deep green ones.
+// The page behind everything: a soft, slowly moving colour field the glass bends and blurs. Pastel
+// mint, peach and lavender in light mode; deep greens in dark mode. (iOS 17 gets still glows.)
 struct Backdrop: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Group {
+            if #available(iOS 18.0, *) {
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                    MeshGradient(width: 3, height: 3,
+                                 points: Self.points(context.date.timeIntervalSinceReferenceDate),
+                                 colors: scheme == .dark ? Self.dark : Self.light)
+                }
+            } else {
+                StillBackdrop()
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    // The middle points drift slowly, so the colours breathe.
+    private static func points(_ t: Double) -> [SIMD2<Float>] {
+        func drift(_ speed: Double, _ reach: Double, _ phase: Double = 0) -> Float {
+            Float(0.5 + reach * sin(t * speed + phase))
+        }
+        return [
+            SIMD2(0, 0), SIMD2(drift(0.13, 0.20), 0), SIMD2(1, 0),
+            SIMD2(0, drift(0.11, 0.14, 1)), SIMD2(drift(0.09, 0.18, 2), drift(0.12, 0.16, 3)), SIMD2(1, drift(0.10, 0.15, 4)),
+            SIMD2(0, 1), SIMD2(drift(0.14, 0.20, 5), 1), SIMD2(1, 1),
+        ]
+    }
+
+    private static let light: [Color] = [
+        Color(hex: 0xF6F4EF), Color(hex: 0xDDF5E4), Color(hex: 0xFBE9D8),
+        Color(hex: 0xD4F0DD), Color(hex: 0xF7F6F1), Color(hex: 0xFFE0C4),
+        Color(hex: 0xE7E2FA), Color(hex: 0xF2EEE5), Color(hex: 0xD6EFE4),
+    ]
+    private static let dark: [Color] = [
+        Color(hex: 0x040705), Color(hex: 0x0C2C17), Color(hex: 0x050906),
+        Color(hex: 0x123A20), Color(hex: 0x1D4F2B), Color(hex: 0x0A1B10),
+        Color(hex: 0x061008), Color(hex: 0x26380F), Color(hex: 0x030504),
+    ]
+}
+
+private struct StillBackdrop: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -32,36 +74,65 @@ struct Backdrop: View {
                 Color(hex: 0x050806)
                 Circle().fill(Color(hex: 0x1E5A2C)).frame(width: 520).blur(radius: 120).offset(x: -150, y: -280)
                 Circle().fill(Color(hex: 0x0F3A1C)).frame(width: 480).blur(radius: 120).offset(x: 170, y: 240)
-                Circle().fill(Color(hex: 0x5D6E16).opacity(0.45)).frame(width: 300).blur(radius: 110).offset(x: 130, y: -60)
             } else {
                 LinearGradient(colors: [Color(hex: 0xF5F5F3), Color(hex: 0xE6E6E3)], startPoint: .top, endPoint: .bottom)
                 Circle().fill(Color(hex: 0xCDF3C4).opacity(0.6)).frame(width: 420).blur(radius: 110).offset(x: -160, y: -320)
                 Circle().fill(Color(hex: 0xFFD9B3).opacity(0.5)).frame(width: 380).blur(radius: 110).offset(x: 170, y: 330)
             }
         }
-        .ignoresSafeArea()
     }
 }
 
-// A card: white and softly shadowed in light mode, frosted glass in dark mode.
-struct Surface: ViewModifier {
+// Liquid Glass: Apple's see-through, light-bending material (iOS 26). On older iOS, or when built
+// with an older Xcode, a frosted material with a bright rim stands in.
+extension View {
+    @ViewBuilder
+    func liquidGlass<S: Shape>(in shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.glassEffect(glassStyle(interactive: interactive, tint: tint), in: shape)
+        } else {
+            self.modifier(FrostedGlass(shape: shape, tint: tint))
+        }
+        #else
+        self.modifier(FrostedGlass(shape: shape, tint: tint))
+        #endif
+    }
+
+    // Cards and pills.
+    func surface(_ radius: CGFloat) -> some View {
+        liquidGlass(in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+#if compiler(>=6.2)
+@available(iOS 26.0, *)
+private func glassStyle(interactive: Bool, tint: Color?) -> Glass {
+    var glass = Glass.regular
+    if let tint { glass = glass.tint(tint) }
+    if interactive { glass = glass.interactive() }
+    return glass
+}
+#endif
+
+struct FrostedGlass<S: Shape>: ViewModifier {
     @Environment(\.colorScheme) private var scheme
-    var radius: CGFloat
+    let shape: S
+    let tint: Color?
 
     func body(content: Content) -> some View {
         content
             .background {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(scheme == .dark ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(Color.white.opacity(0.82)))
+                if let tint {
+                    shape.fill(tint)
+                } else {
+                    shape.fill(.ultraThinMaterial)
+                }
             }
-            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(scheme == .dark ? Color.white.opacity(0.10) : Color.white, lineWidth: 1))
-            .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.07), radius: 18, y: 8)
+            .overlay(shape.stroke(LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.35 : 0.95), .white.opacity(0.06)],
+                                                 startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 16, y: 8)
     }
-}
-
-extension View {
-    func surface(_ radius: CGFloat) -> some View { modifier(Surface(radius: radius)) }
 }
 
 // The glowing gradient behind the volume card.

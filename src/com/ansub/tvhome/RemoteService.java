@@ -27,6 +27,7 @@ import java.util.Map;
 //   apps            → "package<TAB>name" for each app on the TV, then a line with "."
 //   open <package>  → opens that app; answers "ok" or "no"
 //   icon <package>  → the app's own TV banner (its logo) as one line of base64 PNG, or "-"
+//   appicon <package> → the app's square icon, full bleed (no mask), 192×192, base64 PNG, or "-"
 //   ping            → "pong"
 // It only opens apps that are on the TV, and only the way their own icon would.
 public final class RemoteService extends Service {
@@ -117,6 +118,9 @@ public final class RemoteService extends Service {
                     for (Map.Entry<String, String> e : apps().entrySet())
                         sb.append(e.getKey()).append('\t').append(e.getValue().replace('\t', ' ').replace('\n', ' ')).append('\n');
                     reply = sb.append(".\n").toString();
+                } else if (line.startsWith("appicon ")) {
+                    String png = appIcon(line.substring(8).trim());
+                    reply = (png == null ? "-" : png) + "\n";
                 } else if (line.startsWith("icon ")) {
                     String png = icon(line.substring(5).trim());
                     reply = (png == null ? "-" : png) + "\n";
@@ -170,6 +174,37 @@ public final class RemoteService extends Service {
             android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
             d.setBounds(0, 0, bw, bh);
             d.draw(new android.graphics.Canvas(b));
+            java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+            b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
+            b.recycle();
+            return android.util.Base64.encodeToString(png.toByteArray(), android.util.Base64.NO_WRAP);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // The app's launcher icon as a full square, for the phone to round itself like an iPhone icon.
+    // Adaptive icons are drawn from their two layers without the TV's mask, scaled so the part a
+    // launcher would show fills the square.
+    private String appIcon(String pkg) {
+        if (pkg.isEmpty() || pkg.contains(" ")) return null;
+        final int n = 192;
+        try {
+            android.graphics.drawable.Drawable d = getPackageManager().getApplicationIcon(pkg);
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(b);
+            if (Build.VERSION.SDK_INT >= 26 && d instanceof android.graphics.drawable.AdaptiveIconDrawable) {
+                android.graphics.drawable.AdaptiveIconDrawable a = (android.graphics.drawable.AdaptiveIconDrawable) d;
+                int pad = n / 4; // the layers are 1.5× the visible part
+                for (android.graphics.drawable.Drawable layer : new android.graphics.drawable.Drawable[] {a.getBackground(), a.getForeground()}) {
+                    if (layer == null) continue;
+                    layer.setBounds(-pad, -pad, n + pad, n + pad);
+                    layer.draw(c);
+                }
+            } else {
+                d.setBounds(0, 0, n, n);
+                d.draw(c);
+            }
             java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
             b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, png);
             b.recycle();
