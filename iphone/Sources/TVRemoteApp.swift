@@ -8,8 +8,7 @@ struct TVRemoteApp: App {
         WindowGroup {
             RemoteView()
                 .environmentObject(tv)
-                .preferredColorScheme(.dark)
-                .tint(.white)
+                .tint(Theme.neon)
         }
     }
 }

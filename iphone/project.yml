@@ -19,7 +19,6 @@ targets:
         CFBundleDisplayName: TV Remote
         UILaunchScreen: {}
         UIRequiresFullScreen: true
-        UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSLocalNetworkUsageDescription: TV Remote sends your button presses to your TV over your home Wi-Fi.
         NSBonjourServices: [_http._tcp]

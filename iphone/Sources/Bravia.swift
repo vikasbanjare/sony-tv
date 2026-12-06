@@ -92,6 +92,9 @@ final class Bravia: ObservableObject {
     // Each app's real logo (its TV banner), fetched from the TV once and kept on the iPhone.
     @Published private(set) var logos: [String: Data] = [:]
     @Published private(set) var playing = true
+    // The TV's volume (0-100) and mute, as the TV reports them; nil until it has answered.
+    @Published private(set) var volume: Int?
+    @Published private(set) var muted = false
 
     private let ssip = SimpleIP()
     private let helper = TVHelper()
@@ -111,8 +114,13 @@ final class Bravia: ObservableObject {
         ssip.use(address)
         helper.host = address
         ssip.onNotify = { [weak self] command, value in
-            guard let self, command == "POWR" else { return }
-            self.state = value.hasSuffix("1") ? .on : .standby
+            guard let self else { return }
+            switch command {
+            case "POWR": self.state = value.hasSuffix("1") ? .on : .standby
+            case "VOLU": if let level = Int(value) { self.volume = level }
+            case "AMUT": self.muted = value.hasSuffix("1")
+            default: break
+            }
         }
     }
 
@@ -131,6 +139,8 @@ final class Bravia: ObservableObject {
             state = .failed(message(error))
             return
         }
+        if let level = try? await ssip.enquire("VOLU"), let number = Int(level) { volume = number }
+        if let mute = try? await ssip.enquire("AMUT") { muted = mute.hasSuffix("1") }
         Task { await self.loadApps() }
     }
 
@@ -140,6 +150,13 @@ final class Bravia: ObservableObject {
     }
 
     func press(_ key: RemoteKey) {
+        // Show the change straight away; the TV's own report corrects it a moment later.
+        switch key {
+        case .volumeUp: volume = volume.map { min(100, $0 + 1) }; muted = false
+        case .volumeDown: volume = volume.map { max(0, $0 - 1) }
+        case .mute: muted.toggle()
+        default: break
+        }
         let parameter = key.parameter
         enqueue { try await self.ssip.control("IRCC", parameter) }
     }

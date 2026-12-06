@@ -1,21 +1,21 @@
 import SwiftUI
 import UIKit
 
-// The remote, in the Apple TV Remote style: your apps on top, a big touch surface (swipe to move,
-// keep your finger down to keep moving, tap the middle for OK), the playback row, then round buttons.
-// Volume, seeking and the pad's edges repeat while you hold them.
+// The remote. Top to bottom: the TV and its status, the volume card (the TV's real volume in dot
+// numbers, + and − that repeat while held), your apps, the touch pad, the playback row, and a row of
+// buttons. Light or dark follows the iPhone.
 @MainActor
 struct RemoteView: View {
     @EnvironmentObject private var tv: Bravia
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
     @State private var showSetup = false
     @State private var showKeyboard = false
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(white: 0.10), .black], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-            VStack(spacing: 16) {
+            Backdrop()
+            VStack(spacing: 14) {
                 header
                 if case .failed(let text) = tv.state {
                     Text(text)
@@ -24,26 +24,29 @@ struct RemoteView: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
                 }
+                VolumeCard(volume: tv.volume, muted: tv.muted,
+                           up: { tv.press(.volumeUp) }, down: { tv.press(.volumeDown) })
                 appsRow
                 Clickpad { tv.press($0) }
                     .aspectRatio(1, contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 playbackRow
-                buttons
+                buttonRow
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
 
             if let notice = tv.notice {
                 VStack {
                     Spacer()
                     Text(notice)
                         .font(.footnote)
+                        .foregroundStyle(Theme.ink(scheme))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .surface(18)
                         .padding(.horizontal, 24)
                         .padding(.bottom, 40)
                 }
@@ -71,46 +74,53 @@ struct RemoteView: View {
     }
 
     private var header: some View {
-        HStack {
-            Button { showSetup = true } label: {
-                HStack(spacing: 8) {
-                    Circle().fill(dotColor).frame(width: 8, height: 8)
-                    Text(statusText).font(.subheadline.weight(.semibold))
-                    Image(systemName: "chevron.down")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(.ultraThinMaterial, in: Capsule())
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Living room")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text("Sony BRAVIA")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(Theme.ink(scheme))
             }
-            .buttonStyle(.plain)
             Spacer()
-            RoundButton(symbol: "power", size: 46, tint: tv.state == .on ? .red : .white) { tv.power() }
+            Button { showSetup = true } label: {
+                HStack(spacing: 7) {
+                    Circle().fill(dotColor).frame(width: 8, height: 8)
+                        .shadow(color: dotColor.opacity(0.8), radius: 4)
+                    Text(statusText)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.ink(scheme))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .surface(20)
+            }
+            .buttonStyle(Pressable())
+            RoundButton(symbol: "power", size: 44, tint: tv.state == .on ? Theme.neon : Color.secondary) { tv.power() }
         }
     }
 
     private var statusText: String {
         switch tv.state {
-        case .on: return "Sony TV"
-        case .standby: return "Sony TV · Standby"
-        case .connecting: return "Connecting…"
-        case .needsSetup: return "Set up your TV"
-        case .failed: return "Not connected"
+        case .on: return "On"
+        case .standby: return "Standby"
+        case .connecting: return "Connecting"
+        case .needsSetup: return "Set up"
+        case .failed: return "Offline"
         }
     }
 
     private var dotColor: Color {
         switch tv.state {
-        case .on: return .green
+        case .on: return Theme.neon
         case .standby: return .orange
         case .connecting: return .yellow
         case .needsSetup, .failed: return .red
         }
     }
 
-    // Each app's real logo from the TV (its banner); until that has arrived, a tile in its brand colours.
-    // One tap opens the app on the TV.
+    // Each app's real logo from the TV; until it arrives, a tile in the app's colours. Tap to open.
     private var appsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
@@ -134,50 +144,98 @@ struct RemoteView: View {
                                     .padding(.horizontal, 10)
                             }
                         }
-                        .frame(width: 104, height: 58)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.12)))
+                        .frame(width: 100, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.white.opacity(scheme == .dark ? 0.12 : 0.7), lineWidth: 1))
+                        .shadow(color: .black.opacity(scheme == .dark ? 0.3 : 0.08), radius: 8, y: 4)
                     }
                     .buttonStyle(Pressable())
                 }
             }
             .padding(.horizontal, 2)
+            .padding(.vertical, 6)
         }
-        .frame(height: 60)
+        .frame(height: 68)
     }
 
-    // Seek back, play/pause, seek forward. Hold a seek button to keep seeking.
+    // Seek back, play/pause (the green pill), seek forward. Hold a seek button to keep seeking.
     private var playbackRow: some View {
-        HStack(spacing: 14) {
-            RepeatButton(symbol: "backward.fill", width: 96) { tv.press(.rewind) }
-            RoundButton(symbol: "playpause.fill", size: 58) { tv.playPause() }
-            RepeatButton(symbol: "forward.fill", width: 96) { tv.press(.forward) }
+        HStack(spacing: 12) {
+            RepeatButton(symbol: "backward.fill", width: 92, height: 54) { tv.press(.rewind) }
+            Button {
+                haptic(.medium)
+                tv.playPause()
+            } label: {
+                Image(systemName: "playpause.fill")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(Color.black.opacity(0.85))
+                    .frame(width: 110, height: 54)
+                    .background(Capsule().fill(Theme.neon))
+                    .shadow(color: Theme.neon.opacity(0.45), radius: 12, y: 4)
+            }
+            .buttonStyle(Pressable())
+            RepeatButton(symbol: "forward.fill", width: 92, height: 54) { tv.press(.forward) }
         }
     }
 
-    // Like the Siri Remote: Back and Mute, TV (home) and Input or typing, the volume rocker, then
-    // Options and settings.
-    private var buttons: some View {
-        HStack(alignment: .top, spacing: 18) {
-            VStack(spacing: 18) {
-                RoundButton(symbol: "chevron.left") { tv.press(.back) }
-                RoundButton(symbol: "speaker.slash.fill") { tv.press(.mute) }
-            }
-            VStack(spacing: 18) {
-                RoundButton(symbol: "tv") { tv.press(.home) }
+    // Back, Home, Mute, Input (or typing), Options, Settings.
+    private var buttonRow: some View {
+        HStack(spacing: 0) {
+            RoundButton(symbol: "chevron.left", size: 50) { tv.press(.back) }.frame(maxWidth: .infinity)
+            RoundButton(symbol: "house.fill", size: 50) { tv.press(.home) }.frame(maxWidth: .infinity)
+            RoundButton(symbol: tv.muted ? "speaker.slash.fill" : "speaker.fill", size: 50,
+                        tint: tv.muted ? Theme.neon : nil) { tv.press(.mute) }.frame(maxWidth: .infinity)
+            Group {
                 if tv.canType {
-                    RoundButton(symbol: "keyboard") { showKeyboard = true }
+                    RoundButton(symbol: "keyboard", size: 50) { showKeyboard = true }
                 } else {
-                    RoundButton(symbol: "rectangle.on.rectangle") { tv.press(.input) }
+                    RoundButton(symbol: "rectangle.on.rectangle", size: 50) { tv.press(.input) }
                 }
             }
-            VolumeRocker(up: { tv.press(.volumeUp) }, down: { tv.press(.volumeDown) })
-            VStack(spacing: 18) {
-                RoundButton(symbol: "ellipsis") { tv.press(.options) }
-                RoundButton(symbol: "gearshape") { showSetup = true }
+            .frame(maxWidth: .infinity)
+            RoundButton(symbol: "ellipsis", size: 50) { tv.press(.options) }.frame(maxWidth: .infinity)
+            RoundButton(symbol: "gearshape", size: 50) { showSetup = true }.frame(maxWidth: .infinity)
+        }
+    }
+}
+
+// The volume card: the TV's volume in dot numbers on the green-to-orange glow, a dial underneath, and
+// + / − that keep going while held. Muted, it fades to grey.
+@MainActor
+struct VolumeCard: View {
+    let volume: Int?
+    let muted: Bool
+    let up: () -> Void
+    let down: () -> Void
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.caption.weight(.semibold))
+                    Text(muted ? "Muted" : "Volume")
+                        .font(.subheadline.weight(.medium))
+                }
+                .foregroundStyle(.white.opacity(0.92))
+                DotDigits(text: volume.map { String(format: "%02ld", $0) } ?? "--", dot: 6.5, gap: 3)
+                Ruler(level: volume ?? 0)
+                    .frame(height: 16)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: 10) {
+                RepeatButton(symbol: "plus", width: 54, height: 54, glass: true, action: up)
+                RepeatButton(symbol: "minus", width: 54, height: 54, glass: true, action: down)
             }
         }
+        .padding(18)
+        .frame(height: 150)
+        .background(Glow().saturation(muted ? 0.1 : 1))
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous).strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+        .shadow(color: Color(hex: 0x7FBF3A).opacity(muted ? 0 : 0.35), radius: 22, y: 10)
+        .animation(.easeOut(duration: 0.3), value: muted)
     }
 }
 
@@ -191,6 +249,7 @@ struct RemoteView: View {
 @MainActor
 struct Clickpad: View {
     let send: (RemoteKey) -> Void
+    @Environment(\.colorScheme) private var scheme
     @State private var glow: CGPoint?
     @State private var anchor: CGPoint?
     @State private var moved = false
@@ -204,29 +263,47 @@ struct Clickpad: View {
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
+            let ink = Theme.ink(scheme)
             ZStack {
-                RoundedRectangle(cornerRadius: 36, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(white: 0.20), Color(white: 0.13)], startPoint: .top, endPoint: .bottom))
-                    .overlay(RoundedRectangle(cornerRadius: 36, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08)))
+                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                    .fill(scheme == .dark
+                          ? AnyShapeStyle(.ultraThinMaterial)
+                          : AnyShapeStyle(LinearGradient(colors: [.white, Color(hex: 0xF3F3F1)], startPoint: .top, endPoint: .bottom)))
+                // a faint grid of dots, like the dot numbers
+                Canvas { context, area in
+                    var y: CGFloat = 14
+                    while y < area.height {
+                        var x: CGFloat = 14
+                        while x < area.width {
+                            context.fill(Path(ellipseIn: CGRect(x: x - 1, y: y - 1, width: 2, height: 2)),
+                                         with: .color(ink.opacity(scheme == .dark ? 0.08 : 0.07)))
+                            x += 18
+                        }
+                        y += 18
+                    }
+                }
+                .allowsHitTesting(false)
                 if let point = glow {
                     Circle()
-                        .fill(RadialGradient(colors: [Color.white.opacity(0.18), .clear], center: .center,
-                                             startRadius: 0, endRadius: 90))
-                        .frame(width: 180, height: 180)
+                        .fill(RadialGradient(colors: [Theme.neon.opacity(0.45), Color(hex: 0xB9DE4C).opacity(0.18), .clear],
+                                             center: .center, startRadius: 0, endRadius: 100))
+                        .frame(width: 200, height: 200)
                         .position(point)
                         .allowsHitTesting(false)
                 }
-                chevron("chevron.up").position(x: size.width / 2, y: 26)
-                chevron("chevron.down").position(x: size.width / 2, y: size.height - 26)
-                chevron("chevron.left").position(x: 26, y: size.height / 2)
-                chevron("chevron.right").position(x: size.width - 26, y: size.height / 2)
+                chevron("chevron.up", ink).position(x: size.width / 2, y: 24)
+                chevron("chevron.down", ink).position(x: size.width / 2, y: size.height - 24)
+                chevron("chevron.left", ink).position(x: 24, y: size.height / 2)
+                chevron("chevron.right", ink).position(x: size.width - 24, y: size.height / 2)
                 Circle()
-                    .fill(Color.white.opacity(glow != nil ? 0.35 : 0.14))
+                    .fill(glow != nil ? Theme.neon : ink.opacity(0.16))
                     .frame(width: 10, height: 10)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 36, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 34, style: .continuous)
+                .strokeBorder(scheme == .dark ? Color.white.opacity(0.10) : Color.white, lineWidth: 1))
+            .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 20, y: 10)
+            .contentShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in changed(value, in: size) }
@@ -235,10 +312,10 @@ struct Clickpad: View {
         }
     }
 
-    private func chevron(_ name: String) -> some View {
+    private func chevron(_ name: String, _ ink: Color) -> some View {
         Image(systemName: name)
-            .font(.system(size: 15, weight: .bold))
-            .foregroundStyle(Color.white.opacity(0.28))
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(ink.opacity(0.25))
     }
 
     private func changed(_ value: DragGesture.Value, in size: CGSize) {
@@ -326,25 +403,28 @@ struct Clickpad: View {
     }
 }
 
-// A button that presses once on touch, then keeps pressing while held (volume, seeking).
+// A button that presses once on touch, then keeps pressing while held (volume, seeking). "glass" is
+// the see-through style used on the volume card.
 @MainActor
 struct RepeatButton: View {
     let symbol: String
     var width: CGFloat = 64
     var height: CGFloat = 52
-    var background = true
+    var glass = false
     let action: () -> Void
 
+    @Environment(\.colorScheme) private var scheme
     @State private var down = false
     @State private var repeater: Task<Void, Never>?
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: 20, weight: .semibold))
-            .foregroundStyle(.white)
+            .font(.system(size: 19, weight: .semibold))
+            .foregroundStyle(glass ? Color.white : Theme.ink(scheme))
             .frame(width: width, height: height)
-            .background(Capsule().fill(background ? Color(white: down ? 0.26 : 0.17) : Color.white.opacity(down ? 0.08 : 0)))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(background ? 0.08 : 0)))
+            .background(Capsule().fill(glass ? Color.white.opacity(down ? 0.40 : 0.24) : Theme.key(scheme, pressed: down)))
+            .overlay(Capsule().strokeBorder(glass ? Color.white.opacity(0.5) : Theme.keyStroke(scheme), lineWidth: 1))
+            .shadow(color: .black.opacity(glass ? 0 : (scheme == .dark ? 0.3 : 0.07)), radius: 10, y: 4)
             .contentShape(Capsule())
             .scaleEffect(down ? 0.94 : 1)
             .animation(.spring(response: 0.22, dampingFraction: 0.6), value: down)
@@ -377,8 +457,10 @@ struct RepeatButton: View {
 struct RoundButton: View {
     let symbol: String
     var size: CGFloat = 64
-    var tint: Color = .white
+    var tint: Color? = nil
     let action: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Button {
@@ -386,30 +468,14 @@ struct RoundButton: View {
             action()
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: size * 0.34, weight: .semibold))
-                .foregroundStyle(tint)
+                .font(.system(size: size * 0.36, weight: .semibold))
+                .foregroundStyle(tint ?? Theme.ink(scheme))
                 .frame(width: size, height: size)
-                .background(Circle().fill(Color(white: 0.17)))
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.08)))
+                .background(Circle().fill(Theme.key(scheme)))
+                .overlay(Circle().strokeBorder(Theme.keyStroke(scheme), lineWidth: 1))
+                .shadow(color: .black.opacity(scheme == .dark ? 0.3 : 0.07), radius: 10, y: 4)
         }
         .buttonStyle(Pressable())
-    }
-}
-
-// The tall volume rocker. Hold + or − to keep changing the volume.
-@MainActor
-struct VolumeRocker: View {
-    let up: () -> Void
-    let down: () -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            RepeatButton(symbol: "plus", width: 64, height: 72, background: false, action: up)
-            Rectangle().fill(Color.white.opacity(0.08)).frame(width: 30, height: 1)
-            RepeatButton(symbol: "minus", width: 64, height: 72, background: false, action: down)
-        }
-        .background(Capsule().fill(Color(white: 0.17)))
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.08)))
     }
 }
 
@@ -417,15 +483,8 @@ struct Pressable: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .brightness(configuration.isPressed ? 0.08 : 0)
+            .brightness(configuration.isPressed ? 0.04 : 0)
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
-    }
-}
-
-extension Color {
-    init(hex: UInt32) {
-        self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
-                  blue: Double(hex & 0xFF) / 255)
     }
 }
 
