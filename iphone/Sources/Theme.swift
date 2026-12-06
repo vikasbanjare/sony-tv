@@ -1,51 +1,54 @@
 import SwiftUI
 import UIKit
 
-// The look: soft grey with big white cards in light mode, deep-green frosted glass in dark mode,
-// a glowing green → lime → orange gradient for the volume card, numbers drawn in LED-style dots,
-// and a neon green accent. It follows the iPhone's Light/Dark setting.
+// The look, taken from the reference designs:
+//   light: a calm light-grey page, off-white cards with wide soft shadows, regular-weight dark grey
+//          type, thin line icons in white circles, grey pills, and one soft gradient (the touch pad)
+//          with dots pressed into it. A small lime dot is the only accent.
+//   dark:  near-black green, the same layout in frosted Liquid Glass with thin white type.
+// It follows the iPhone's Light/Dark setting.
 enum Theme {
-    static let neon = Color(hex: 0x34E065)
-    // One corner radius for every card, so they line up as a family.
-    static let radius: CGFloat = 30
+    static let lime = Color(hex: 0xC8F03C)       // the one accent: slider knob, mute on
+    static let live = Color(hex: 0x6FD34F)       // the "On" light
+    static let neon = live                       // (app tint)
+    static let radius: CGFloat = 32               // every card
 
-    static func ink(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? .white : Color(hex: 0x1C1C1E)
-    }
-
-    // Round and pill buttons.
-    static func key(_ scheme: ColorScheme, pressed: Bool = false) -> Color {
-        if scheme == .dark { return Color.white.opacity(pressed ? 0.20 : 0.10) }
-        return pressed ? Color(hex: 0xEDEDEA) : .white
-    }
-
-    static func keyStroke(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.05)
-    }
+    static func ink(_ scheme: ColorScheme) -> Color { scheme == .dark ? .white : Color(hex: 0x262626) }
+    static func soft(_ scheme: ColorScheme) -> Color { scheme == .dark ? .white.opacity(0.55) : Color(hex: 0x9B9B9B) }
+    static func pill(_ scheme: ColorScheme) -> Color { scheme == .dark ? .white.opacity(0.09) : Color(hex: 0xEBEBE9) }
 }
 
-// The page behind everything: a soft, slowly moving colour field the glass bends and blurs. Pastel
-// mint, peach and lavender in light mode; deep greens in dark mode. (iOS 17 gets still glows.)
+// The page: flat light grey with a little light from the top, or near-black with slow deep greens.
 struct Backdrop: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         Group {
-            if #available(iOS 18.0, *) {
-                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
-                    MeshGradient(width: 3, height: 3,
-                                 points: Self.points(context.date.timeIntervalSinceReferenceDate),
-                                 colors: scheme == .dark ? Self.dark : Self.light)
+            if scheme == .dark {
+                if #available(iOS 18.0, *) {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                        MeshGradient(width: 3, height: 3,
+                                     points: Self.points(context.date.timeIntervalSinceReferenceDate),
+                                     colors: Self.dark)
+                    }
+                } else {
+                    ZStack {
+                        Color(hex: 0x050806)
+                        Circle().fill(Color(hex: 0x1E5A2C)).frame(width: 520).blur(radius: 120).offset(x: -150, y: -280)
+                        Circle().fill(Color(hex: 0x0F3A1C)).frame(width: 480).blur(radius: 120).offset(x: 170, y: 240)
+                    }
                 }
             } else {
-                StillBackdrop()
+                ZStack {
+                    LinearGradient(colors: [Color(hex: 0xF0F0EE), Color(hex: 0xE5E5E3)], startPoint: .top, endPoint: .bottom)
+                    RadialGradient(colors: [.white.opacity(0.7), .white.opacity(0)], center: .top, startRadius: 0, endRadius: 420)
+                }
             }
         }
-        .overlay(Grain().opacity(scheme == .dark ? 0.35 : 0.25).allowsHitTesting(false))
+        .overlay(Grain().opacity(scheme == .dark ? 0.3 : 0.16).allowsHitTesting(false))
         .ignoresSafeArea()
     }
 
-    // The middle points drift slowly, so the colours breathe.
     private static func points(_ t: Double) -> [SIMD2<Float>] {
         func drift(_ speed: Double, _ reach: Double, _ phase: Double = 0) -> Float {
             Float(0.5 + reach * sin(t * speed + phase))
@@ -57,11 +60,6 @@ struct Backdrop: View {
         ]
     }
 
-    private static let light: [Color] = [
-        Color(hex: 0xF6F4EF), Color(hex: 0xDDF5E4), Color(hex: 0xFBE9D8),
-        Color(hex: 0xD4F0DD), Color(hex: 0xF7F6F1), Color(hex: 0xFFE0C4),
-        Color(hex: 0xE7E2FA), Color(hex: 0xF2EEE5), Color(hex: 0xD6EFE4),
-    ]
     private static let dark: [Color] = [
         Color(hex: 0x040705), Color(hex: 0x0C2C17), Color(hex: 0x050906),
         Color(hex: 0x123A20), Color(hex: 0x1D4F2B), Color(hex: 0x0A1B10),
@@ -69,27 +67,34 @@ struct Backdrop: View {
     ]
 }
 
-private struct StillBackdrop: View {
+// A card. Light: solid off-white with a wide soft shadow and a hairline of light on top. Dark: glass.
+struct Card: ViewModifier {
     @Environment(\.colorScheme) private var scheme
+    var radius: CGFloat
+    var fill: Color?
 
-    var body: some View {
-        ZStack {
-            if scheme == .dark {
-                Color(hex: 0x050806)
-                Circle().fill(Color(hex: 0x1E5A2C)).frame(width: 520).blur(radius: 120).offset(x: -150, y: -280)
-                Circle().fill(Color(hex: 0x0F3A1C)).frame(width: 480).blur(radius: 120).offset(x: 170, y: 240)
-            } else {
-                LinearGradient(colors: [Color(hex: 0xF5F5F3), Color(hex: 0xE6E6E3)], startPoint: .top, endPoint: .bottom)
-                Circle().fill(Color(hex: 0xCDF3C4).opacity(0.6)).frame(width: 420).blur(radius: 110).offset(x: -160, y: -320)
-                Circle().fill(Color(hex: 0xFFD9B3).opacity(0.5)).frame(width: 380).blur(radius: 110).offset(x: 170, y: 330)
-            }
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if scheme == .dark {
+            content.liquidGlass(in: shape, tint: fill)
+        } else {
+            content
+                .background(shape.fill(fill ?? Color(hex: 0xF7F7F6)))
+                .overlay(shape.strokeBorder(Color.white, lineWidth: 1))
+                .shadow(color: .black.opacity(0.06), radius: 22, y: 14)
+                .shadow(color: .black.opacity(0.04), radius: 1.5, y: 1)
         }
     }
 }
 
-// Liquid Glass: Apple's see-through, light-bending material (iOS 26). On older iOS, or when built
-// with an older Xcode, a frosted material with a bright rim stands in.
 extension View {
+    func card(_ radius: CGFloat = Theme.radius, fill: Color? = nil) -> some View {
+        modifier(Card(radius: radius, fill: fill))
+    }
+
+    func surface(_ radius: CGFloat) -> some View { card(radius) }
+
+    // Liquid Glass (iOS 26): see-through and light-bending. Older iOS or Xcode: frosted with a rim.
     @ViewBuilder
     func liquidGlass<S: Shape>(in shape: S, interactive: Bool = false, tint: Color? = nil) -> some View {
         #if compiler(>=6.2)
@@ -101,11 +106,6 @@ extension View {
         #else
         self.modifier(FrostedGlass(shape: shape, tint: tint))
         #endif
-    }
-
-    // Cards and pills.
-    func surface(_ radius: CGFloat) -> some View {
-        liquidGlass(in: RoundedRectangle(cornerRadius: radius, style: .continuous))
     }
 }
 
@@ -133,9 +133,27 @@ struct FrostedGlass<S: Shape>: ViewModifier {
                     shape.fill(.ultraThinMaterial)
                 }
             }
-            .overlay(shape.stroke(LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.35 : 0.95), .white.opacity(0.06)],
+            .overlay(shape.stroke(LinearGradient(colors: [.white.opacity(scheme == .dark ? 0.3 : 0.95), .white.opacity(0.06)],
                                                  startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 16, y: 8)
+    }
+}
+
+// The touch pad's gradient: deep green easing into pale leaf green, like the reference's green card.
+struct PadGlow: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dark = scheme == .dark
+        ZStack {
+            LinearGradient(colors: dark ? [Color(hex: 0x0D3A1B), Color(hex: 0x17602D), Color(hex: 0x2C8A3D)]
+                                        : [Color(hex: 0x2A9A43), Color(hex: 0x58B84D), Color(hex: 0xBFE2A4)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle().fill(Color(hex: dark ? 0x5CC24E : 0xEAF6D9).opacity(dark ? 0.45 : 0.75))
+                .frame(width: 280).blur(radius: 80).offset(x: 120, y: 140)
+            Circle().fill(Color(hex: dark ? 0x08240F : 0x1C8A37).opacity(0.8))
+                .frame(width: 260).blur(radius: 80).offset(x: -130, y: -120)
+        }
     }
 }
 
@@ -161,19 +179,6 @@ struct Grain: View {
             }
         }
     }()
-}
-
-// The glowing gradient behind the volume card.
-struct Glow: View {
-    var body: some View {
-        ZStack {
-            LinearGradient(colors: [Color(hex: 0x24A845), Color(hex: 0xB9DE4C), Color(hex: 0xFF9A2E)],
-                           startPoint: .bottomLeading, endPoint: .topTrailing)
-            Circle().fill(Color(hex: 0xFF7A1A)).frame(width: 240).blur(radius: 60).offset(x: 140, y: 60)
-            Circle().fill(Color(hex: 0x16983F)).frame(width: 220).blur(radius: 60).offset(x: -140, y: 50)
-            Circle().fill(Color(hex: 0xF7F2CF).opacity(0.65)).frame(width: 170).blur(radius: 50).offset(x: 10, y: -80)
-        }
-    }
 }
 
 // Numbers drawn as LED-style dots on a 5×7 grid, like a stadium scoreboard.
@@ -216,28 +221,6 @@ struct DotDigits: View {
         "9": [" ### ", "#   #", "#   #", " ####", "    #", "   # ", " ##  "],
         "-": ["     ", "     ", "     ", "#####", "     ", "     ", "     "],
     ]
-}
-
-// A row of ticks with the current level picked out, like a dial.
-struct Ruler: View {
-    let level: Int  // 0-100
-
-    var body: some View {
-        Canvas { context, size in
-            let ticks = 41
-            let step = size.width / CGFloat(ticks - 1)
-            let marked = Int((Double(max(0, min(100, level))) / 100 * Double(ticks - 1)).rounded())
-            for i in 0..<ticks {
-                let x = CGFloat(i) * step
-                let tall = i % 5 == 0
-                let height = i == marked ? size.height : (tall ? size.height * 0.6 : size.height * 0.38)
-                let rect = CGRect(x: x - (i == marked ? 1.25 : 0.5), y: size.height - height,
-                                  width: i == marked ? 2.5 : 1, height: height)
-                context.fill(Path(roundedRect: rect, cornerRadius: 1),
-                             with: .color(.white.opacity(i == marked ? 1 : (i <= marked ? 0.55 : 0.28))))
-            }
-        }
-    }
 }
 
 extension Color {
