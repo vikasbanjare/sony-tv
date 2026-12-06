@@ -8,6 +8,7 @@ struct SetupView: View {
     @State private var host = ""
     @State private var key = ""
     @State private var testing = false
+    @AppStorage("appearance") private var appearance = "system"
 
     var body: some View {
         NavigationStack {
@@ -26,6 +27,18 @@ struct SetupView: View {
                     Text("On the TV: Settings → Network & Internet → Home network → IP control → Simple IP control: On. "
                          + "That's all the buttons need. A pre-shared key, if your TV offers one there, adds your apps and "
                          + "typing. Turn on Remote start too, so the power button can switch the TV on.")
+                }
+                Section {
+                    Picker("Appearance", selection: $appearance) {
+                        Text("Automatic").tag("system")
+                        Text("Light").tag("light")
+                        Text("Dark").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("Appearance")
+                } footer: {
+                    Text("Automatic follows your iPhone's Light or Dark setting.")
                 }
                 Section {
                     Button {

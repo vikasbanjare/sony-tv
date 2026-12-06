@@ -53,13 +53,6 @@ enum QuickError: LocalizedError {
     }
 }
 
-extension RemoteKey {
-    // The 16-digit parameter Simple IP control expects, e.g. Home → "0000000000000006".
-    var parameter: String {
-        let digits = String(code)
-        return String(repeating: "0", count: max(0, 16 - digits.count)) + digits
-    }
-}
 
 enum TVAppChoice: String, AppEnum {
     case netflix, youtube, primeVideo, jioHotstar

@@ -1,32 +1,6 @@
 import Foundation
 import Network
 
-// One button on the remote, with its code in Sony's Simple IP control (setIrccCode).
-enum RemoteKey {
-    case up, down, left, right, ok, back, home, options, input, volumeUp, volumeDown, mute, play, pause, rewind, forward
-
-    var code: Int {
-        switch self {
-        case .home: return 6
-        case .options: return 7
-        case .back: return 8
-        case .up: return 9
-        case .down: return 10
-        case .right: return 11
-        case .left: return 12
-        case .ok: return 13
-        case .volumeUp: return 30
-        case .volumeDown: return 31
-        case .mute: return 32
-        case .forward: return 77
-        case .play: return 78
-        case .rewind: return 79
-        case .pause: return 84
-        case .input: return 101
-        }
-    }
-}
-
 // An app tile on the remote: its name, its Android package, and its brand colours (background, text).
 struct TVApp: Identifiable, Hashable {
     let title: String
@@ -59,18 +33,6 @@ enum TVState: Equatable {
     case failed(String)
 }
 
-enum BraviaError: LocalizedError {
-    case noAnswer, wrongKey, http(Int), api(Int, String)
-
-    var errorDescription: String? {
-        switch self {
-        case .noAnswer: return "The TV didn't answer."
-        case .wrongKey: return "The TV refused the key. Check the pre-shared key."
-        case .http(let code): return "The TV answered with error \(code)."
-        case .api(let code, let text): return "The TV said: \(text) (\(code))."
-        }
-    }
-}
 
 // Controls a Sony BRAVIA over the home network.
 //   Buttons, power, volume: Simple IP control (TCP port 20060, no key). See SimpleIP.

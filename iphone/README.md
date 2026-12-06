@@ -36,15 +36,22 @@ cd ~/sony-tv && git pull && sh build.sh && sh install.sh 192.168.1.50
 
 Everything else works without it.
 
+### Widgets
+
+- **Home Screen:** press and hold the Home Screen → *Edit* → *Add Widget* → *TV Remote*. Small: play/pause
+  and volume. Medium: Netflix, YouTube, Back, Home, OK, Mute, volume and play/pause.
+- **Lock Screen:** press and hold the Lock Screen → *Customize* → *Lock Screen* → tap the widget area →
+  *TV Remote* (volume down, play/pause, volume up; or a round play/pause).
+- **Controls** (iOS 18+): Control Center or the Lock Screen's bottom corners → *Add a Control* → search
+  *TV Remote* → TV Play/Pause, TV Volume Up, TV Volume Down, TV Mute, TV Power.
+
+The widgets talk to the TV at 192.168.1.50, the address the router keeps for it.
+
 ### Lock Screen, Control Center and Siri
 
 The app adds quick actions that work without opening it: Play/Pause, Volume Up, Volume Down, Mute,
 TV Power, Skip Back, Skip Forward and Open on TV (Netflix, YouTube, Prime Video, JioHotstar).
 
-- **Lock Screen:** press and hold the Lock Screen → *Customize* → *Lock Screen* → tap a control at the
-  bottom (the torch or camera), remove it with −, tap + → search *Shortcuts* → pick the TV Remote action.
-- **Control Center:** swipe down from the top right → press and hold an empty spot → *Add a Control* →
-  search *TV Remote* (or *Shortcuts*) → pick an action. Add as many as you like.
 - **Siri:** "Pause the TV with TV Remote", "Turn the TV up with TV Remote", "Open Netflix on the TV with TV Remote".
 - **Action Button:** *Settings → Action Button → Shortcut* → TV Remote → pick one.
 
