@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds TV Remote and puts it on the iPhone plugged into this Mac. Run from anywhere:
 #   bash ~/sony-tv/iphone/install.sh
+#   NO_WIDGETS=1 bash ~/sony-tv/iphone/install.sh    the app without its widgets
 # Needs Xcode (App Store), your Apple ID added once in Xcode → Settings → Accounts, and the iPhone
 # plugged in, unlocked, with Developer Mode on (Settings → Privacy & Security → Developer Mode).
 set -o pipefail
@@ -15,8 +16,17 @@ xcodebuild -version | head -1
 
 step "2. Project"
 command -v xcodegen >/dev/null || brew install xcodegen || fail "Couldn't install xcodegen (brew install xcodegen)."
-xcodegen --quiet || fail "xcodegen failed."
-echo "TVRemote.xcodeproj made."
+if [ "$NO_WIDGETS" = 1 ]; then
+  # The app on its own, without the widgets (for when Apple won't sign the widget part yet).
+  awk '/^  # Home Screen and Lock Screen widgets/{exit} /^    dependencies:/{skip=2} skip>0{skip--; next} {print}' \
+    project.yml > project-app.yml
+  xcodegen --quiet --spec project-app.yml || fail "xcodegen failed."
+  rm -f project-app.yml
+  echo "TVRemote.xcodeproj made (without widgets)."
+else
+  xcodegen --quiet || fail "xcodegen failed."
+  echo "TVRemote.xcodeproj made."
+fi
 
 step "3. Your Apple ID (signing team)"
 TEAM=$(security find-certificate -a -c "Apple Development" -p 2>/dev/null | openssl x509 -noout -subject 2>/dev/null \
@@ -40,6 +50,10 @@ xcodebuild -project TVRemote.xcodeproj -scheme TVRemote -configuration Debug -de
   > build.log 2>&1
 code=$?
 grep -E "error:|BUILD (SUCCEEDED|FAILED)|Developer Mode|not registered|provisioning" build.log | sort -u | head -25
+if [ $code -ne 0 ] && grep -q "TVRemoteWidgets" build.log && [ "$NO_WIDGETS" != 1 ]; then
+  echo "Only the widgets couldn't be signed. To install the app without them for now:"
+  echo "  NO_WIDGETS=1 bash ~/sony-tv/iphone/install.sh"
+fi
 [ $code -eq 0 ] || fail "The build failed (full log: ~/sony-tv/iphone/build.log). Paste the lines above to Claude."
 APP=build/Build/Products/Debug-iphoneos/TVRemote.app
 [ -d "$APP" ] || fail "Built, but $APP is missing."
