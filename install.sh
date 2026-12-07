@@ -79,6 +79,18 @@ fi
 # from the background once it may draw over other apps.
 adb -s "$TV" shell appops set com.ansub.tvhome SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
 
+# The remote's Settings button: Google TV's own home screen used to answer it, and it's turned off,
+# so a small key-only accessibility service in this app does (see KeyService). Added to whatever
+# accessibility services are already on, never replacing them.
+KEYS=com.ansub.tvhome/com.ansub.tvhome.KeyService
+on=$(adb -s "$TV" shell settings get secure enabled_accessibility_services 2>/dev/null | tr -d '\r')
+case ":$on:" in
+  *":$KEYS:"*) ;;
+  *) if [ -z "$on" ] || [ "$on" = null ]; then new=$KEYS; else new="$on:$KEYS"; fi
+     adb -s "$TV" shell settings put secure enabled_accessibility_services "$new" >/dev/null 2>&1 || true
+     adb -s "$TV" shell settings put secure accessibility_enabled 1 >/dev/null 2>&1 || true ;;
+esac
+
 # Your cat's colours and name, from mycat/cat.json if there is one (see mycat/README.md).
 COAT=""; NAME=""
 if [ -f mycat/cat.json ]; then

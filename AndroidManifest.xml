@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.ansub.tvhome" android:versionCode="19" android:versionName="1.7.0">
+    package="com.ansub.tvhome" android:versionCode="20" android:versionName="1.7.1">
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
     <!-- Only for the weather in the sky, once a place is set (see Alive). -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -53,5 +53,14 @@
         </activity>
         <service android:name=".RemoteService" android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+        <!-- The remote's Settings button (see KeyService). install.sh turns it on. -->
+        <service android:name=".KeyService" android:exported="true"
+            android:label="@string/keys_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/keys" />
+        </service>
     </application>
 </manifest>

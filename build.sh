@@ -76,7 +76,7 @@ if [ -n "$mine" ]; then
   WALLS=out/assets
   echo "Packing your wallpapers: $(ls out/assets/wallpapers | wc -l | tr -d ' ') from mycat/."
 fi
-ASSETS=$WALLS build tvhome AndroidManifest.xml $(find src out/gen -name "*.java" | grep -v -E '(Pet(Service|Activity|Boot)|Skip(Service|Activity|Helper)|Adb)\.java')
+RES=home/res ASSETS=$WALLS build tvhome AndroidManifest.xml $(find src out/gen -name "*.java" | grep -v -E '(Pet(Service|Activity|Boot)|Skip(Service|Activity|Helper)|Adb)\.java')
 # Just the cat: her drawing and behaviour, her coat, and the overlay service around them.
 build petcat overlay/AndroidManifest.xml $S/ClockCat.java $S/Coat.java $S/Alive.java $S/PetService.java $S/PetActivity.java $S/PetBoot.java
 # Skip: presses Skip Intro / Skip Recap / Next Episode in streaming apps.

@@ -1082,10 +1082,14 @@ public class MainActivity extends Activity {
     // TV's home screen has one too), and then Android asks which one, every time. Pick the TV's own: a
     // system app, Android TV Settings first.
     private Intent direct(Intent i) {
+        return direct(this, i);
+    }
+
+    static Intent direct(Context c, Intent i) {
         if (i.getComponent() != null) return i;
         List<ResolveInfo> all;
         try {
-            all = getPackageManager().queryIntentActivities(i, PackageManager.MATCH_DEFAULT_ONLY);
+            all = c.getPackageManager().queryIntentActivities(i, PackageManager.MATCH_DEFAULT_ONLY);
         } catch (Exception e) {
             return i;
         }

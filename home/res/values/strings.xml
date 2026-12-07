@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="keys_label">Home screen buttons</string>
+    <string name="keys_description">Makes the remote\'s Settings button open Settings. It sees only button presses, never what\'s on screen.</string>
+</resources>
