@@ -656,6 +656,12 @@ public class MainActivity extends Activity {
     // Any button wakes the cat, and it looks at whatever has focus once the press has moved it.
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        // The remote's Settings button: Google TV's own home screen (turned off) used to answer it,
+        // so on this home screen it opens the TV's Settings.
+        if (e.getKeyCode() == KeyEvent.KEYCODE_SETTINGS) {
+            if (e.getAction() == KeyEvent.ACTION_UP) open(SETTINGS);
+            return true;
+        }
         boolean handled = super.dispatchKeyEvent(e);
         if (clock != null && e.getAction() == KeyEvent.ACTION_DOWN) {
             View f = getCurrentFocus();
@@ -959,20 +965,20 @@ public class MainActivity extends Activity {
         // Focused: lifted, a white outline and a soft shine, a shadow in the app's own color, and the
         // background glows in it too. The rest sit a little dimmer so the focused one stands out.
         final Integer accent = accents.get(key);
-        if (!glass && !TVOS) card.setAlpha(0.86f);
+        if (!glass) card.setAlpha(TVOS ? DIM : 0.86f);
         if (android.os.Build.VERSION.SDK_INT >= 28) {
             int shadow = TVOS ? 0xFF000000 : (accent != null ? accent : 0xFF000000);
             card.setOutlineSpotShadowColor(shadow);
             card.setOutlineAmbientShadowColor(shadow);
         }
-        final float lift = TVOS ? 1.08f : 1.1f;
+        final float lift = TVOS ? 1.13f : 1.1f;
         final int rise = TVOS ? px(46) : px(26);
         card.setOnFocusChangeListener((v, has) -> {
             if (has) focusedKey = key;
             if (liquid != null) liquid.setLit(has);
             else if (glass) bg.setColor(has ? 0x38FFFFFF : 0x13FFFFFF);
-            else if (!TVOS) v.setAlpha(has ? 1f : 0.86f);
-            if (!key.equals(movingKey)) ((FrameLayout) v).setForeground(has ? (TVOS ? gloss() : focusRing()) : null);
+            else v.setAlpha(has ? 1f : (TVOS ? DIM : 0.86f));
+            if (!key.equals(movingKey)) ((FrameLayout) v).setForeground(has ? (TVOS ? selected() : focusRing()) : null);
             if (has) accentTo(accent != null ? accent : Alive.NEUTRAL);
             v.animate().scaleX(has ? lift : 1f).scaleY(has ? lift : 1f).translationZ(has ? rise : 0)
                     .setInterpolator(has ? new android.view.animation.OvershootInterpolator(1.1f)
@@ -1034,8 +1040,9 @@ public class MainActivity extends Activity {
         card.setContentDescription(label);
         card.setOnFocusChangeListener((v, has) -> {
             if (has) focusedKey = key;
-            bg.setColor(has ? 0x38FFFFFF : Color.TRANSPARENT);
-            v.animate().scaleX(has ? 1.1f : 1f).scaleY(has ? 1.1f : 1f).setDuration(140).withLayer().start();
+            bg.setColor(has ? 0x4DFFFFFF : Color.TRANSPARENT);
+            bg.setStroke(has ? Math.max(2, px(3)) : 0, Color.WHITE); // a white ring, like the tiles
+            v.animate().scaleX(has ? 1.15f : 1f).scaleY(has ? 1.15f : 1f).setDuration(140).withLayer().start();
         });
         card.setOnClickListener(v -> open(key));
         FrameLayout wrap = new FrameLayout(this);
@@ -1052,7 +1059,7 @@ public class MainActivity extends Activity {
             showAddMenu(-1);
             return;
         } else if (SETTINGS.equals(key)) {
-            i = new Intent(Settings.ACTION_SETTINGS);
+            i = direct(new Intent(Settings.ACTION_SETTINGS));
         } else if (isInput(key)) {
             openInput(key);
             return;
@@ -1069,6 +1076,30 @@ public class MainActivity extends Activity {
         }
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try { startActivity(i); } catch (Exception ignored) {}
+    }
+
+    // More than one app can answer "open Settings" (Sony ships its own beside Android TV's, and Google
+    // TV's home screen has one too), and then Android asks which one, every time. Pick the TV's own: a
+    // system app, Android TV Settings first.
+    private Intent direct(Intent i) {
+        if (i.getComponent() != null) return i;
+        List<ResolveInfo> all;
+        try {
+            all = getPackageManager().queryIntentActivities(i, PackageManager.MATCH_DEFAULT_ONLY);
+        } catch (Exception e) {
+            return i;
+        }
+        if (all == null || all.size() < 2) return i;
+        ResolveInfo best = null;
+        for (ResolveInfo ri : all) {
+            if (ri.activityInfo == null) continue;
+            boolean system = (ri.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+            if (!system) continue;
+            if ("com.android.tv.settings".equals(ri.activityInfo.packageName)) { best = ri; break; }
+            if (best == null) best = ri;
+        }
+        if (best == null) best = all.get(0);
+        return new Intent(i).setClassName(best.activityInfo.packageName, best.activityInfo.name);
     }
 
     // Live TV apps an HDMI tile can open, in order. Droidlogic (Amlogic) TVs ship Live TV under their
@@ -1166,7 +1197,7 @@ public class MainActivity extends Activity {
         for (String a : new String[] {Settings.ACTION_WIFI_SETTINGS, Settings.ACTION_WIRELESS_SETTINGS,
                 Settings.ACTION_SETTINGS}) {
             try {
-                startActivity(new Intent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                startActivity(direct(new Intent(a)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 return;
             } catch (Exception ignored) {}
         }
@@ -1201,7 +1232,7 @@ public class MainActivity extends Activity {
         for (Intent i : quickIntents(name)) {
             try {
                 if (TCL_SHOW_WINDOW.equals(i.getAction())) startService(i);
-                else startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                else startActivity(direct(i).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 return;
             } catch (Exception ignored) {}
         }
@@ -1442,6 +1473,20 @@ public class MainActivity extends Activity {
         return new LayerDrawable(new Drawable[] {sheen, hair});
     }
 
+    // The focused tile in the tvOS look: the glass sheen plus a bright white ring and a soft white glow
+    // just inside it, so the one you're on is obvious from across the room. The rest sit at DIM.
+    private static final float DIM = 0.72f;
+
+    private Drawable selected() {
+        GradientDrawable glow = new GradientDrawable();
+        glow.setCornerRadius(px(RADIUS));
+        glow.setStroke(px(10), 0x33FFFFFF);
+        GradientDrawable ring = new GradientDrawable();
+        ring.setCornerRadius(px(RADIUS));
+        ring.setStroke(Math.max(3, px(5)), 0xFFFFFFFF);
+        return new LayerDrawable(new Drawable[] {gloss(), glow, ring});
+    }
+
     private Drawable focusRing() {
         GradientDrawable shine = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 new int[] {0x38FFFFFF, 0x00FFFFFF, 0x00FFFFFF});
@@ -1496,7 +1541,7 @@ public class MainActivity extends Activity {
             if (!down) {
                 movingKey = null;
                 longPressed = false;
-                ((FrameLayout) tile(key)).setForeground(focusRing()); // still focused
+                ((FrameLayout) tile(key)).setForeground(TVOS ? selected() : focusRing()); // still focused
                 moveHint.setVisibility(View.GONE);
                 saveRow();
             }
