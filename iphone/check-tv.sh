@@ -7,7 +7,7 @@ nc -z -G 2 "$T" 20060 >/dev/null 2>&1 && echo "Simple IP control: listening (but
 nc -z -G 2 "$T" 8642 >/dev/null 2>&1 && echo "App helper: listening (app tiles work)" || echo "App helper: NOT answering"
 adb connect "$T:5555" >/dev/null 2>&1
 if [ "$(adb -s "$T:5555" get-state 2>/dev/null)" = device ]; then
-  echo "Home screen version: $(adb -s "$T:5555" shell dumpsys package com.ansub.tvhome | tr -d '\r' | sed -n 's/.*versionName=//p' | head -1) (needs 1.7.1)"
+  echo "Home screen version: $(adb -s "$T:5555" shell dumpsys package com.ansub.tvhome | tr -d '\r' | sed -n 's/.*versionName=//p' | head -1) (needs 1.7.2)"
   adb -s "$T:5555" shell dumpsys activity services com.ansub.tvhome/.RemoteService | tr -d '\r' | grep -q ServiceRecord \
     && echo "Helper service: running" || echo "Helper service: not running"
   echo "Home button opens: $(adb -s "$T:5555" shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tr -d '\r' | tail -1)"
