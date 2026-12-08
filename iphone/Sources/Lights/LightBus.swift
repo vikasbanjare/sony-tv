@@ -213,17 +213,20 @@ final class LightBus: ObservableObject {
     // Colour (0-1 each) and brightness (0-1) for every light that's on. "live" is the TV sync:
     // at most 15 updates a second, sent the fastest way each light allows.
     // "white": the TV picture is near white/grey, so the lights show plain daylight white instead of a tint.
-    func setColor(r: Double, g: Double, b: Double, brightness: Double, live: Bool = false, white: Bool = false) {
+    // "temp": the white's colour temperature in kelvin (2700 warm, 5000 daylight).
+    func setColor(r: Double, g: Double, b: Double, brightness: Double, live: Bool = false, white: Bool = false,
+                  temp: Int = 5000) {
         if live {
             guard Date().timeIntervalSince(lastLive) >= 1.0 / 12 else { return }
             lastLive = Date()
         }
         for light in lights where light.on {
-            send(light, r: r, g: g, b: b, brightness: brightness, live: live, white: white)
+            send(light, r: r, g: g, b: b, brightness: brightness, live: live, white: white, temp: temp)
         }
     }
 
-    private func send(_ light: Light, r: Double, g: Double, b: Double, brightness: Double, live: Bool, white: Bool) {
+    private func send(_ light: Light, r: Double, g: Double, b: Double, brightness: Double, live: Bool, white: Bool,
+                      temp: Int = 5000) {
         let red = Int((max(0, min(1, r)) * 255).rounded())
         let green = Int((max(0, min(1, g)) * 255).rounded())
         let blue = Int((max(0, min(1, b)) * 255).rounded())
@@ -232,12 +235,12 @@ final class LightBus: ObservableObject {
         case .wiz:
             // Colours use only the colour LEDs (c and w off), so the white LEDs don't wash them out.
             let pilot = white
-                ? #"{"method":"setPilot","params":{"state":true,"temp":5000,"dimming":\#(dim)}}"#
+                ? #"{"method":"setPilot","params":{"state":true,"temp":\#(temp),"dimming":\#(dim)}}"#
                 : #"{"method":"setPilot","params":{"state":true,"r":\#(red),"g":\#(green),"b":\#(blue),"c":0,"w":0,"dimming":\#(dim)}}"#
             wiz.send(pilot, to: light.ip)
         case .yeelight:
             let rgb = max(1, (red << 16) | (green << 8) | blue)
-            yeelight(light.ip).command("set_scene", white ? ["ct", 5000, max(1, dim)] : ["color", rgb, max(1, dim)], live: live)
+            yeelight(light.ip).command("set_scene", white ? ["ct", temp, max(1, dim)] : ["color", rgb, max(1, dim)], live: live)
         case .mi:
             mi(light)?.color(red: red, green: green, blue: blue, brightness: dim, live: live)
         }

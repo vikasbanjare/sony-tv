@@ -1,67 +1,58 @@
 import SwiftUI
 import UIKit
 
-// Your smart lights, all in one place, on warm glass: Sync with TV at the top, all on / all off,
-// brightness and colour as tapes you drag, then each light with its switch and what it follows
-// during the TV sync. Hold a light for Blink, Key and Forget.
+// Your smart lights, in the same look as the remote: Sync with TV first, then brightness on the same
+// rotary dial as the volume, colour on a thin spectrum, and your lights in one list, each with its
+// switch and what it follows during the TV sync. Hold a light for Blink, Key and Forget.
 @MainActor
 struct LightsView: View {
     @StateObject private var bus = LightBus()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    @State private var brightness = 80.0     // percent
-    @State private var hue = 30.0            // degrees; runs on past 360 so the tape never jumps back
-    @State private var white = false         // plain white instead of a colour
+    @State private var brightness = 80        // percent, 10-100
+    @State private var hue = 28.0             // degrees
+    @State private var white: Int?            // a white (kelvin) instead of a colour
     @State private var syncing = false
     @State private var keyFor: Light?
     @State private var addingMi = false
     @State private var settleSend: Task<Void, Never>?
 
-    private struct Preset: Identifiable {
-        let name: String
-        let hue: Double?   // nil: white
-        var id: String { name }
-    }
-
-    private static let presets: [Preset] = [
-        Preset(name: "White", hue: nil), Preset(name: "Red", hue: 0), Preset(name: "Orange", hue: 28),
-        Preset(name: "Yellow", hue: 50), Preset(name: "Green", hue: 120), Preset(name: "Cyan", hue: 185),
-        Preset(name: "Blue", hue: 225), Preset(name: "Purple", hue: 275), Preset(name: "Pink", hue: 320),
-    ]
-
     var body: some View {
         ZStack {
-            Backdrop(mood: .lights)
+            Backdrop()
             ScrollView {
                 VStack(spacing: 14) {
                     header
                     syncCard
                     if !bus.lights.isEmpty {
-                        powerRow
                         brightnessCard
                         colourCard
                     }
-                    sectionTitle("Your lights")
-                    if bus.lights.isEmpty {
-                        Text(bus.scanning ? "Looking on your Wi-Fi…" : "No lights yet. Tap Scan.")
-                            .font(.system(size: 15))
-                            .foregroundStyle(Theme.soft(scheme))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 26)
-                            .card(24)
+                    lightsCard
+                    HStack(spacing: 8) {
+                        Chip(title: bus.scanning ? "Scanning…" : "Scan for lights", selected: true) {
+                            Task { await bus.scan() }
+                        }
+                        .disabled(bus.scanning)
+                        Chip(title: "Add Mi Home light", selected: true) { addingMi = true }
+                        Spacer()
                     }
-                    ForEach(bus.lights) { light in lightRow(light) }
-                    addRow
                     if let message = bus.message {
                         Text(message)
                             .font(.system(size: 13))
                             .foregroundStyle(Theme.soft(scheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    help
+                    Text("Philips WiZ: in the WiZ app, Settings → Security → turn on \"Allow local communication\". "
+                         + "Mi / Yeelight lamps: in the Yeelight app, open the lamp → Settings → turn on \"LAN Control\". "
+                         + "Lights only work on the same Wi-Fi as this iPhone. Hold a light for Blink, Key and Forget.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.soft(scheme).opacity(0.8))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 26)
+                .padding(.horizontal, 20)
+                .padding(.top, 28)
                 .padding(.bottom, 40)
             }
             .scrollIndicators(.hidden)
@@ -83,32 +74,25 @@ struct LightsView: View {
 
     // MARK: Pieces
 
+    private var usable: [Light] { bus.lights.filter { !$0.needsKey } }
+
     private var header: some View {
-        let usable = bus.lights.filter { !$0.needsKey }
-        let on = usable.filter(\.on).count
-        return HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Living room")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.soft(scheme))
+        HStack(alignment: .bottom, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Caption("Living room")
                 Text("Lights")
-                    .font(.system(size: 32))
-                    .tracking(-0.8)
+                    .font(.system(size: 30, weight: .semibold))
+                    .tracking(-0.6)
                     .foregroundStyle(Theme.ink(scheme))
             }
             Spacer()
             if !usable.isEmpty {
-                HStack(spacing: 6) {
-                    Circle().fill(on > 0 ? Theme.amber : Theme.soft(scheme)).frame(width: 7, height: 7)
-                    Text("\(on) of \(usable.count) on")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Theme.ink(scheme).opacity(0.75))
-                }
-                .padding(.horizontal, 13)
-                .frame(height: 34)
-                .card(17)
+                Text("\(usable.filter(\.on).count) of \(usable.count) on")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.soft(scheme))
+                    .frame(height: 44)
             }
-            CircleButton(symbol: "xmark", size: 42) { dismiss() }
+            CircleButton(symbol: "xmark", size: 44) { dismiss() }
         }
     }
 
@@ -118,140 +102,130 @@ struct LightsView: View {
             syncing = true
         } label: {
             HStack(spacing: 14) {
-                ZStack {
-                    Circle()
-                        .fill(AngularGradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red],
-                                              center: .center))
-                        .blur(radius: 1)
-                    Circle().fill(.black.opacity(0.18))
-                    Image(systemName: "tv")
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 52, height: 52)
-                .overlay(Circle().stroke(.white.opacity(0.6), lineWidth: 1))
-                .shadow(color: .purple.opacity(0.35), radius: 12, y: 4)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text("Sync with TV")
-                        .font(.system(size: 18, weight: .medium))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Theme.ink(scheme))
-                    Text("Your lights follow the colours on screen")
-                        .font(.system(size: 12))
+                    Text("Lights follow the colours on screen")
+                        .font(.system(size: 13))
                         .foregroundStyle(Theme.soft(scheme))
                 }
                 Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.soft(scheme))
+                Image(systemName: "play.fill")
+                    .font(.system(size: 16))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(Theme.accent))
             }
-            .padding(16)
-            .card(28)
+            .padding(.leading, 20)
+            .padding(.trailing, 16)
+            .padding(.vertical, 18)
+            .background(
+                LinearGradient(colors: [Color(hex: 0xFF4D4D).opacity(0.16), Color(hex: 0x4DDB6A).opacity(0.10),
+                                        Color(hex: 0xFFD23F).opacity(0.12)],
+                               startPoint: .leading, endPoint: .trailing)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
+            )
+            .card()
             .opacity(bus.lights.isEmpty ? 0.5 : 1)
         }
         .buttonStyle(Pressable())
         .disabled(bus.lights.isEmpty)
     }
 
-    private var powerRow: some View {
-        HStack(spacing: 10) {
-            pill("All on", symbol: "lightbulb.fill", tint: Theme.amber) { bus.setAllPower(true) }
-            pill("All off", symbol: "lightbulb.slash", tint: nil) { bus.setAllPower(false) }
-        }
-    }
-
     private var brightnessCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            cardTitle("Brightness", symbol: "sun.max", hint: "Drag the tape")
-            TapeDial(value: brightness, range: 10...100, spacing: 9, accent: Theme.amber,
-                     readout: String(Int(brightness)), unit: "%",
-                     step: { brightness = min(100, max(10, brightness + Double($0))) })
-                .padding(.horizontal, -6)
+        let anyOn = usable.contains { $0.on }
+        return HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                Caption("Brightness")
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(String(brightness))
+                        .font(.system(size: 64, weight: .thin).monospacedDigit())
+                        .tracking(-2)
+                        .contentTransition(.numericText())
+                        .animation(.easeOut(duration: 0.15), value: brightness)
+                    Text("%")
+                        .font(.system(size: 24, weight: .light))
+                        .foregroundStyle(Theme.soft(scheme))
+                }
+                .foregroundStyle(Theme.ink(scheme))
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+                HStack(spacing: 8) {
+                    Chip(title: "On", selected: anyOn) { bus.setAllPower(true) }
+                    Chip(title: "Off", selected: !anyOn) { bus.setAllPower(false) }
+                }
+            }
+            Spacer(minLength: 0)
+            Knob(value: Double(brightness - 10) / 90, steps: 90, dimmed: !anyOn,
+                 step: { brightness = min(100, max(10, brightness + $0)) })
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 4)
+        .padding(.leading, 22)
+        .padding(.trailing, 10)
+        .padding(.vertical, 10)
         .card()
     }
 
     private var colourCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            cardTitle("Colour", symbol: "paintpalette", hint: white ? "White" : colourName)
-            TapeDial(value: hue / 5, range: 0...71, wraps: true, major: 6, spacing: 10,
-                     tickColor: { Color(hue: Double($0) * 5 / 360, saturation: 0.8, brightness: 1) },
-                     label: { _ in "" }, readout: "", knob: white ? Color(white: 0.92) : currentColour,
-                     step: { delta in
-                         white = false
-                         hue += Double(delta) * 5
-                     })
-                .padding(.horizontal, -6)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(Self.presets) { preset in
-                        Button {
-                            haptic()
-                            choose(preset.hue)
-                        } label: {
-                            let colour = preset.hue.map { Color(hue: $0 / 360, saturation: 0.85, brightness: 1) }
-                                ?? Color(hex: 0xFFF4E0)
-                            let chosen = preset.hue == nil ? white : (!white && closeTo(preset.hue ?? 0))
-                            Circle()
-                                .fill(colour)
-                                .frame(width: 30, height: 30)
-                                .overlay(Circle().stroke(.white.opacity(0.8), lineWidth: 1))
-                                .padding(4)
-                                .overlay(Circle().stroke(Theme.ink(scheme).opacity(chosen ? 0.7 : 0), lineWidth: 1.5))
-                                .shadow(color: colour.opacity(0.5), radius: 6, y: 2)
-                        }
-                        .buttonStyle(Pressable())
-                        .accessibilityLabel(preset.name)
-                    }
-                }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 2)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Caption("Colour")
+                Spacer()
+                Text(colourName)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.ink(scheme))
             }
-            .padding(.bottom, 12)
+            HueBar(hue: $hue, active: white == nil) { white = nil }
+                .padding(.vertical, 20)
+                .padding(.horizontal, 4)
+            HStack(spacing: 8) {
+                Chip(title: "Warm white", swatch: Color(hex: 0xFFE2B8), selected: white == 2700) { white = 2700 }
+                Chip(title: "Daylight", swatch: Color(hex: 0xEEF3FF), selected: white == 5000) { white = 5000 }
+            }
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 20)
+        .card()
+    }
+
+    private var lightsCard: some View {
+        VStack(spacing: 0) {
+            if bus.lights.isEmpty {
+                Text(bus.scanning ? "Looking on your Wi-Fi…" : "No lights yet. Tap Scan for lights.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.soft(scheme))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+            }
+            ForEach(Array(bus.lights.enumerated()), id: \.element.id) { index, light in
+                if index > 0 {
+                    Rectangle().fill(Theme.hairline(scheme)).frame(height: 0.5).padding(.leading, 68)
+                }
+                lightRow(light)
+            }
+        }
         .card()
     }
 
     private func lightRow(_ light: Light) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                let lit = light.on && !light.needsKey
-                Image(systemName: lit ? "lightbulb.fill" : "lightbulb")
-                    .font(.system(size: 17))
-                    .foregroundStyle(lit ? Theme.amber : Theme.soft(scheme))
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(lit ? Theme.amber.opacity(0.2) : Theme.pill(scheme)))
-                    .shadow(color: lit ? Theme.amber.opacity(0.6) : .clear, radius: 10)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(light.name)
-                        .font(.system(size: 16))
-                        .foregroundStyle(Theme.ink(scheme))
-                    Text(detail(light))
+        let lit = light.on && !light.needsKey
+        return HStack(spacing: 12) {
+            Image(systemName: lit ? "lightbulb.fill" : "lightbulb")
+                .font(.system(size: 16))
+                .foregroundStyle(lit ? Theme.accent : Theme.faint(scheme))
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(lit ? Theme.accent.opacity(0.15) : Theme.raised(scheme)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(light.name)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.ink(scheme))
+                    .lineLimit(1)
+                if light.needsKey {
+                    Text(light.brand + " · needs its key")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.soft(scheme))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                if light.needsKey {
-                    Button("Add key") { keyFor = light }
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Theme.ink(scheme))
-                        .padding(.horizontal, 14)
-                        .frame(height: 34)
-                        .card(17, fill: Theme.amber.opacity(0.35))
-                        .buttonStyle(Pressable())
                 } else {
-                    Toggle("", isOn: Binding(get: { light.on }, set: { bus.setPower(light, $0) }))
-                        .labelsHidden()
-                        .tint(Theme.amber)
-                }
-            }
-            if !light.needsKey {
-                HStack(spacing: 8) {
                     Menu {
                         Picker("During Sync with TV", selection: Binding(
                             get: { light.follows?.rawValue ?? "auto" },
@@ -260,36 +234,28 @@ struct LightsView: View {
                             ForEach(Follow.allCases) { follow in Text(follow.title).tag(follow.rawValue) }
                         }
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "tv")
-                            Text("Follows: " + bus.follow(of: light).title + (light.follows == nil ? " (auto)" : ""))
+                        HStack(spacing: 4) {
+                            Text(light.ip + " · follows " + bus.follow(of: light).title.lowercased())
                                 .lineLimit(1)
-                            Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold))
+                            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                         }
                         .font(.system(size: 12))
-                        .foregroundStyle(Theme.ink(scheme).opacity(0.75))
-                        .padding(.horizontal, 12)
-                        .frame(height: 30)
-                        .background(Capsule().fill(Theme.pill(scheme)))
+                        .foregroundStyle(Theme.soft(scheme))
                     }
-                    Spacer()
-                    Button {
-                        haptic()
-                        bus.blink(light)
-                    } label: {
-                        Label("Blink", systemImage: "light.beacon.max")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.ink(scheme).opacity(0.75))
-                            .padding(.horizontal, 12)
-                            .frame(height: 30)
-                            .background(Capsule().fill(Theme.pill(scheme)))
-                    }
-                    .buttonStyle(Pressable())
                 }
             }
+            Spacer(minLength: 6)
+            if light.needsKey {
+                Chip(title: "Add key", selected: true) { keyFor = light }
+            } else {
+                Toggle("", isOn: Binding(get: { light.on }, set: { bus.setPower(light, $0) }))
+                    .labelsHidden()
+                    .tint(Theme.accent)
+            }
         }
-        .padding(14)
-        .card(26)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .contentShape(Rectangle())
         .contextMenu {
             Button { bus.blink(light) } label: { Label("Blink", systemImage: "light.beacon.max") }
             if light.kind == .mi {
@@ -299,112 +265,11 @@ struct LightsView: View {
         }
     }
 
-    private var addRow: some View {
-        HStack(spacing: 10) {
-            Button {
-                haptic()
-                Task { await bus.scan() }
-            } label: {
-                HStack(spacing: 8) {
-                    if bus.scanning {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: "dot.radiowaves.left.and.right")
-                    }
-                    Text(bus.scanning ? "Scanning" : "Scan")
-                }
-                .font(.system(size: 15))
-                .foregroundStyle(Theme.ink(scheme))
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .card(25)
-            }
-            .buttonStyle(Pressable())
-            .disabled(bus.scanning)
-            Button {
-                haptic()
-                addingMi = true
-            } label: {
-                Label("Mi Home light", systemImage: "plus")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.ink(scheme))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .card(25)
-            }
-            .buttonStyle(Pressable())
-        }
-    }
-
-    private var help: some View {
-        Text("Philips WiZ: in the WiZ app, Settings → Security → turn on \"Allow local communication\". "
-             + "Mi / Yeelight lamps: in the Yeelight app, open the lamp → Settings → turn on \"LAN Control\". "
-             + "Mi Home lights without that switch: tap Mi Home light and paste the light's key. "
-             + "Lights only work on the same Wi-Fi as this iPhone. Hold a light for Blink, Key and Forget.")
-            .font(.system(size: 12))
-            .foregroundStyle(Theme.soft(scheme))
-            .padding(.top, 6)
-            .padding(.horizontal, 4)
-    }
-
-    private func sectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13, weight: .medium))
-            .textCase(.uppercase)
-            .tracking(0.6)
-            .foregroundStyle(Theme.soft(scheme))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 8)
-            .padding(.leading, 4)
-    }
-
-    private func cardTitle(_ title: String, symbol: String, hint: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .light))
-                .foregroundStyle(Theme.ink(scheme))
-                .frame(width: 38, height: 38)
-                .card(19)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.system(size: 16))
-                    .foregroundStyle(Theme.ink(scheme))
-                Text(hint)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.soft(scheme))
-            }
-            Spacer()
-        }
-    }
-
-    private func pill(_ title: String, symbol: String, tint: Color?, action: @escaping () -> Void) -> some View {
-        Button {
-            haptic()
-            action()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: symbol).foregroundStyle(tint ?? Theme.ink(scheme))
-                Text(title).foregroundStyle(Theme.ink(scheme))
-            }
-            .font(.system(size: 15))
-            .frame(maxWidth: .infinity)
-            .frame(height: 50)
-            .card(25)
-        }
-        .buttonStyle(Pressable())
-    }
-
     // MARK: Colour
 
-    private var turn: Double {
-        let h = hue.truncatingRemainder(dividingBy: 360)
-        return h < 0 ? h + 360 : h
-    }
-
-    private var currentColour: Color { Color(hue: turn / 360, saturation: 0.85, brightness: 1) }
-
     private var colourName: String {
-        switch turn {
+        if let white { return white < 4000 ? "Warm white" : "Daylight" }
+        switch hue {
         case ..<14, 345...: return "Red"
         case ..<40: return "Orange"
         case ..<65: return "Yellow"
@@ -416,51 +281,75 @@ struct LightsView: View {
         }
     }
 
-    private func closeTo(_ target: Double) -> Bool {
-        abs(shortest(to: target)) < 3
-    }
-
-    // How far (in degrees, -180 to 180) to turn the tape from where it is to this hue.
-    private func shortest(to target: Double) -> Double {
-        var diff = (target - turn).truncatingRemainder(dividingBy: 360)
-        if diff > 180 { diff -= 360 }
-        if diff < -180 { diff += 360 }
-        return diff
-    }
-
-    private func choose(_ target: Double?) {
-        guard let target else {
-            white = true
-            return
-        }
-        white = false
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) {
-            hue += shortest(to: target)
-        }
-    }
-
     // Sends the colour now (at most 12 times a second while dragging), then once more when you stop,
     // so the last value always arrives.
     private func sendPick() {
-        let c = UIColor(hue: turn / 360, saturation: 1, brightness: 1, alpha: 1)
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let level = brightness / 100
-        let plain = white
-        bus.setColor(r: Double(r), g: Double(g), b: Double(b), brightness: level, live: true, white: plain)
+        var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
+        if let white {
+            if white < 4000 { r = 1; g = 0.78; b = 0.5 }
+        } else {
+            _ = UIColor(hue: hue / 360, saturation: 1, brightness: 1, alpha: 1).getRed(&r, green: &g, blue: &b, alpha: &a)
+        }
+        let level = Double(brightness) / 100
+        let temp = white ?? 5000
+        let plain = white != nil
+        bus.setColor(r: Double(r), g: Double(g), b: Double(b), brightness: level, live: true, white: plain, temp: temp)
         settleSend?.cancel()
         settleSend = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
-            bus.setColor(r: Double(r), g: Double(g), b: Double(b), brightness: level, white: plain)
+            bus.setColor(r: Double(r), g: Double(g), b: Double(b), brightness: level, white: plain, temp: temp)
         }
     }
+}
 
-    private func detail(_ light: Light) -> String {
-        var parts = [light.brand, light.ip]
-        if let did = light.deviceID { parts.append("ID \(did)") }
-        if light.needsKey { parts.append("needs its key") }
-        return parts.joined(separator: " · ")
+// A thin spectrum with a round handle in the colour it's on. Drag or tap anywhere along it.
+@MainActor
+struct HueBar: View {
+    @Binding var hue: Double
+    var active = true
+    var touched: () -> Void = {}
+    @State private var dragging = false
+
+    private static let spectrum: [Color] = stride(from: 0.0, through: 360.0, by: 30.0).map {
+        Color(hue: $0 / 360, saturation: 0.8, brightness: 1)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(LinearGradient(colors: Self.spectrum, startPoint: .leading, endPoint: .trailing))
+                    .frame(height: 8)
+                    .opacity(active ? 1 : 0.5)
+                Circle()
+                    .fill(Color(hue: hue / 360, saturation: 0.8, brightness: 1))
+                    .frame(width: 26, height: 26)
+                    .overlay(Circle().strokeBorder(.white, lineWidth: 3))
+                    .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+                    .scaleEffect(dragging ? 1.15 : 1)
+                    .opacity(active ? 1 : 0.6)
+                    .offset(x: width * CGFloat(hue / 360) - 13)
+            }
+            .frame(height: 26)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        if !dragging {
+                            dragging = true
+                            haptic()
+                            touched()
+                        }
+                        hue = Double(min(359, max(0, g.location.x / max(1, width) * 360)))
+                    }
+                    .onEnded { _ in dragging = false }
+            )
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: dragging)
+        }
+        .frame(height: 30)
     }
 }
 
@@ -544,9 +433,6 @@ struct SyncView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var intensity = 0.6
     @State private var zoom = 1.0
-    @State private var dial = Dial.zoom
-
-    private enum Dial { case zoom, strength }
 
     // Where the TV should be: a wide box across the middle of the screen.
     private let box = CGRect(x: 0.06, y: 0.26, width: 0.88, height: 0.3)
@@ -582,7 +468,7 @@ struct SyncView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16)
                         .frame(height: 38)
-                        .liquidGlass(in: Capsule())
+                        .card(19)
                         .padding(.top, 62)
                     Spacer()
                     ColourShares(shares: sampler.shares)
@@ -654,49 +540,68 @@ struct SyncView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
-                    .liquidGlass(in: Capsule())
+                    .card(20)
                     .animation(.easeOut(duration: 0.15), value: reading?.r)
                 }
             }
         }
     }
 
-    // Zoom or colour strength, on one tape: tap a name to switch what the tape changes.
+    // Zoom and colour strength, each a thin line with a round handle.
     private var controls: some View {
-        VStack(spacing: 2) {
-            HStack(spacing: 8) {
-                dialChip("Zoom", .zoom)
-                dialChip("Colour strength", .strength)
-                Spacer()
-            }
-            if dial == .zoom {
-                TapeDial(value: zoom * 10, range: 10...50, spacing: 10, accent: Color(hex: 0x5AC8FA),
-                         label: { "\($0 / 10)×" }, readout: String(format: "%.1f", zoom), unit: "zoom",
-                         step: { zoom = min(5, max(1, ((zoom * 10).rounded() + Double($0)) / 10)) })
-            } else {
-                TapeDial(value: intensity * 100, range: 0...100, spacing: 9, accent: Theme.amber,
-                         readout: String(Int((intensity * 100).rounded())), unit: "%",
-                         step: { intensity = min(1, max(0, ((intensity * 100).rounded() + Double($0)) / 100)) })
-            }
+        VStack(spacing: 14) {
+            LineSlider(title: "Zoom", value: $zoom, range: 1...5, text: String(format: "%.1f×", zoom))
+            LineSlider(title: "Colour strength", value: $intensity, range: 0...1,
+                       text: "\(Int((intensity * 100).rounded()))%")
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 12)
-        .card(28)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
+        .card(26)
     }
+}
 
-    private func dialChip(_ title: String, _ which: Dial) -> some View {
-        Button {
-            haptic()
-            dial = which
-        } label: {
-            Text(title)
-                .font(.system(size: 13, weight: dial == which ? .semibold : .regular))
-                .foregroundStyle(.white.opacity(dial == which ? 1 : 0.65))
-                .padding(.horizontal, 12)
-                .frame(height: 30)
-                .background(Capsule().fill(.white.opacity(dial == which ? 0.18 : 0)))
+// A caption and value over a thin line that fills orange up to a round white handle.
+@MainActor
+struct LineSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let text: String
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Caption(title)
+                Spacer()
+                Text(text)
+                    .font(.system(size: 13).monospacedDigit())
+                    .foregroundStyle(Theme.ink(scheme))
+            }
+            GeometryReader { geo in
+                let width = geo.size.width
+                let f = (value - range.lowerBound) / (range.upperBound - range.lowerBound)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.faint(scheme)).frame(height: 4)
+                    Capsule().fill(Theme.accent).frame(width: max(4, width * CGFloat(f)), height: 4)
+                    Circle()
+                        .fill(.white)
+                        .frame(width: 24, height: 24)
+                        .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+                        .offset(x: width * CGFloat(f) - 12)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { g in
+                            let k = min(1, max(0, g.location.x / max(1, width)))
+                            value = range.lowerBound + Double(k) * (range.upperBound - range.lowerBound)
+                        }
+                )
+            }
+            .frame(height: 24)
         }
-        .buttonStyle(Pressable())
     }
 }
 
@@ -706,7 +611,7 @@ struct ColourShares: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Colours on screen").font(.footnote).foregroundStyle(.white.opacity(0.85))
+            Caption("Colours on screen")
             GeometryReader { geo in
                 let total = max(0.0001, shares.reduce(0) { $0 + $1.fraction })
                 HStack(spacing: 2) {
@@ -719,10 +624,10 @@ struct ColourShares: View {
                 .clipShape(Capsule())
                 .animation(.easeOut(duration: 0.2), value: shares)
             }
-            .frame(height: 14)
+            .frame(height: 6)
             FlowRow(shares: shares)
         }
-        .padding(14)
+        .padding(16)
         .card(22)
     }
 }
