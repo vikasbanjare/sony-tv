@@ -13,6 +13,7 @@ struct RemoteView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var showSetup = false
     @State private var showKeyboard = false
+    @State private var showLights = false
 
     var body: some View {
         ZStack {
@@ -57,6 +58,9 @@ struct RemoteView: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tv.notice)
         .sheet(isPresented: $showSetup) {
             SetupView().environmentObject(tv)
+        }
+        .sheet(isPresented: $showLights) {
+            LightsView()
         }
         .sheet(isPresented: $showKeyboard) {
             KeyboardView()
@@ -186,6 +190,7 @@ struct RemoteView: View {
                 if tv.canType {
                     Button { showKeyboard = true } label: { Label("Type on TV", systemImage: "keyboard") }
                 }
+                Button { showLights = true } label: { Label("Lights", systemImage: "lightbulb.2") }
                 Button { showSetup = true } label: { Label("Remote Settings", systemImage: "gearshape") }
             } label: {
                 Image(systemName: "ellipsis")

@@ -22,8 +22,9 @@ targets:
         UILaunchScreen: {}
         UIRequiresFullScreen: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        NSLocalNetworkUsageDescription: TV Remote sends your button presses to your TV over your home Wi-Fi.
+        NSLocalNetworkUsageDescription: TV Remote sends your button presses to your TV and colours to your lights over your home Wi-Fi.
         NSBonjourServices: [_http._tcp]
+        NSCameraUsageDescription: The camera reads the colour on your TV screen so your lights can follow it.
         # The TV only speaks plain HTTP on the home network.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
