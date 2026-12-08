@@ -10,6 +10,24 @@ import Network
 //                 back to the iPhone and then takes commands without its once-a-second limit.
 //   Mi Home lights without LAN Control: Xiaomi's own encrypted local control, UDP port 54321, with
 //                 each light's key from your Xiaomi account. See MiioLink.
+// Which part of the TV picture a light follows while syncing.
+enum Follow: String, Codable, CaseIterable, Identifiable {
+    case main1, main2, main3, whole, top, bottom, left, right
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .main1: return "Main colour"
+        case .main2: return "2nd colour"
+        case .main3: return "3rd colour"
+        case .whole: return "Whole screen"
+        case .top: return "Top of screen"
+        case .bottom: return "Bottom of screen"
+        case .left: return "Left side"
+        case .right: return "Right side"
+        }
+    }
+}
+
 struct Light: Identifiable, Hashable, Codable {
     enum Kind: String, Codable { case wiz, yeelight, mi }
     let kind: Kind
@@ -18,6 +36,7 @@ struct Light: Identifiable, Hashable, Codable {
     var on = true
     var token: String? = nil   // Mi Home lights: the key from the Xiaomi account
     var deviceID: UInt32? = nil // Mi Home lights: the ID the key tool lists next to the key
+    var follows: Follow? = nil  // nil: automatic (1st light the main colour, 2nd the next, ...)
     var id: String { kind.rawValue + "@" + ip }
 
     var brand: String {
@@ -97,6 +116,10 @@ final class LightBus: ObservableObject {
         guard let index = lights.firstIndex(where: { $0.id == light.id }) else { return }
         lights[index].on = on
         save()
+        sendPower(light, on)
+    }
+
+    private func sendPower(_ light: Light, _ on: Bool) {
         switch light.kind {
         case .wiz: wiz.send(#"{"method":"setPilot","params":{"state":\#(on)}}"#, to: light.ip)
         case .yeelight: yeelight(light.ip).command("set_power", [on ? "on" : "off", "smooth", 300])
@@ -140,6 +163,42 @@ final class LightBus: ObservableObject {
         return nil
     }
 
+    // Flashes a light three times, to see which one it is.
+    func blink(_ light: Light) {
+        Task {
+            for _ in 0..<3 {
+                sendPower(light, false)
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                sendPower(light, true)
+                try? await Task.sleep(nanoseconds: 450_000_000)
+            }
+            if !light.on { sendPower(light, false) }
+        }
+    }
+
+    func setFollow(_ light: Light, _ follow: Follow?) {
+        guard let index = lights.firstIndex(where: { $0.id == light.id }) else { return }
+        lights[index].follows = follow
+        save()
+    }
+
+    // What a light follows; automatic gives the lights that are on the main, 2nd and 3rd colours in turn.
+    func follow(of light: Light) -> Follow {
+        if let follow = light.follows { return follow }
+        let order = lights.filter { $0.on && !$0.needsKey }.firstIndex(where: { $0.id == light.id }) ?? 0
+        return [Follow.main1, .main2, .main3][order % 3]
+    }
+
+    // One sync update: each light gets the colour of the part of the picture it follows.
+    func apply(_ scene: [Follow: TVColor]) {
+        guard Date().timeIntervalSince(lastLive) >= 1.0 / 12 else { return }
+        lastLive = Date()
+        for light in lights where light.on {
+            guard let reading = scene[follow(of: light)] ?? scene[.whole] else { continue }
+            send(light, r: reading.r, g: reading.g, b: reading.b, brightness: reading.brightness, live: true, white: reading.white)
+        }
+    }
+
     func rename(_ light: Light, _ name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, let index = lights.firstIndex(where: { $0.id == light.id }) else { return }
@@ -159,24 +218,28 @@ final class LightBus: ObservableObject {
             guard Date().timeIntervalSince(lastLive) >= 1.0 / 12 else { return }
             lastLive = Date()
         }
+        for light in lights where light.on {
+            send(light, r: r, g: g, b: b, brightness: brightness, live: live, white: white)
+        }
+    }
+
+    private func send(_ light: Light, r: Double, g: Double, b: Double, brightness: Double, live: Bool, white: Bool) {
         let red = Int((max(0, min(1, r)) * 255).rounded())
         let green = Int((max(0, min(1, g)) * 255).rounded())
         let blue = Int((max(0, min(1, b)) * 255).rounded())
         let dim = max(10, min(100, Int((brightness * 100).rounded())))
-        for light in lights where light.on {
-            switch light.kind {
-            case .wiz:
-                // Colours use only the colour LEDs (c and w off), so the white LEDs don't wash them out.
-                let pilot = white
-                    ? #"{"method":"setPilot","params":{"state":true,"temp":5000,"dimming":\#(dim)}}"#
-                    : #"{"method":"setPilot","params":{"state":true,"r":\#(red),"g":\#(green),"b":\#(blue),"c":0,"w":0,"dimming":\#(dim)}}"#
-                wiz.send(pilot, to: light.ip)
-            case .yeelight:
-                let rgb = max(1, (red << 16) | (green << 8) | blue)
-                yeelight(light.ip).command("set_scene", white ? ["ct", 5000, max(1, dim)] : ["color", rgb, max(1, dim)], live: live)
-            case .mi:
-                mi(light)?.color(red: red, green: green, blue: blue, brightness: dim, live: live)
-            }
+        switch light.kind {
+        case .wiz:
+            // Colours use only the colour LEDs (c and w off), so the white LEDs don't wash them out.
+            let pilot = white
+                ? #"{"method":"setPilot","params":{"state":true,"temp":5000,"dimming":\#(dim)}}"#
+                : #"{"method":"setPilot","params":{"state":true,"r":\#(red),"g":\#(green),"b":\#(blue),"c":0,"w":0,"dimming":\#(dim)}}"#
+            wiz.send(pilot, to: light.ip)
+        case .yeelight:
+            let rgb = max(1, (red << 16) | (green << 8) | blue)
+            yeelight(light.ip).command("set_scene", white ? ["ct", 5000, max(1, dim)] : ["color", rgb, max(1, dim)], live: live)
+        case .mi:
+            mi(light)?.color(red: red, green: green, blue: blue, brightness: dim, live: live)
         }
     }
 

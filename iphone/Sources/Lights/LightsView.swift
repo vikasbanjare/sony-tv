@@ -50,6 +50,7 @@ struct LightsView: View {
                         }
                         .swipeActions {
                             Button("Forget", role: .destructive) { bus.forget(light) }
+                            Button("Blink") { bus.blink(light) }.tint(.blue)
                             if light.kind == .mi {
                                 Button("Key") { keyFor = light }.tint(.orange)
                             }
@@ -83,6 +84,32 @@ struct LightsView: View {
                 }
 
                 if !bus.lights.isEmpty {
+                    Section {
+                        ForEach(bus.lights.filter { !$0.needsKey }) { light in
+                            HStack {
+                                Picker(light.name, selection: Binding(
+                                    get: { light.follows?.rawValue ?? "auto" },
+                                    set: { bus.setFollow(light, Follow(rawValue: $0)) })) {
+                                    Text("Automatic (\(bus.follow(of: light).title))").tag("auto")
+                                    ForEach(Follow.allCases) { follow in Text(follow.title).tag(follow.rawValue) }
+                                }
+                                Button {
+                                    haptic()
+                                    bus.blink(light)
+                                } label: {
+                                    Image(systemName: "light.beacon.max")
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    } header: {
+                        Text("During Sync with TV")
+                    } footer: {
+                        Text("Choose what each light follows. \"Main colour\", \"2nd\" and \"3rd\" give each light one of the "
+                             + "picture's biggest colours (a red, green and yellow scene: one light each). Top, left and so on follow "
+                             + "that part of the screen. Tap the beacon to blink a light and see which one it is.")
+                    }
+
                     Section("All lights") {
                         HStack {
                             Button("On") { haptic(); bus.setAllPower(true) }.buttonStyle(.bordered)
@@ -258,18 +285,8 @@ struct SyncView: View {
                         .foregroundStyle(.white)
                         .padding(.top, 64)
                     Spacer()
-                    HStack(spacing: 14) {
-                        Circle()
-                            .fill(sampler.color)
-                            .frame(width: 56, height: 56)
-                            .shadow(color: sampler.color.opacity(0.9), radius: 18)
-                            .overlay(Circle().stroke(.white.opacity(0.7), lineWidth: 2))
-                            .animation(.easeOut(duration: 0.15), value: sampler.color)
-                        Text("Sending this colour to your lights")
-                            .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.85))
-                        Spacer()
-                    }
+                    ColourShares(shares: sampler.shares)
+                    lightChips
                     if sampler.denied {
                         Text("Camera access is off. Turn it on in Settings → TV Remote → Camera.")
                             .font(.footnote)
@@ -304,18 +321,42 @@ struct SyncView: View {
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             sampler.intensity = intensity
-            sampler.onColor = { [weak bus] reading in
-                bus?.setColor(r: reading.r, g: reading.g, b: reading.b, brightness: reading.brightness,
-                              live: true, white: reading.white)
-            }
+            sampler.onScene = { [weak bus] scene in bus?.apply(scene) }
             bus.startLive()
             sampler.start()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            sampler.onColor = nil
+            sampler.onScene = nil
             sampler.stop()
             bus.stopLive()
+        }
+    }
+
+    // Each light that's on, with the colour it's showing now.
+    private var lightChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(bus.lights.filter { $0.on && !$0.needsKey }) { light in
+                    let reading = sampler.scene[bus.follow(of: light)] ?? sampler.scene[.whole]
+                    let colour = reading.map { Color(red: $0.r, green: $0.g, blue: $0.b) } ?? .gray
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(colour)
+                            .frame(width: 22, height: 22)
+                            .shadow(color: colour.opacity(0.9), radius: 8)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(light.name).font(.caption.weight(.semibold))
+                            Text(bus.follow(of: light).title).font(.caption2).opacity(0.75)
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(.black.opacity(0.45)))
+                    .animation(.easeOut(duration: 0.15), value: reading?.r)
+                }
+            }
         }
     }
 
@@ -323,6 +364,53 @@ struct SyncView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.footnote).foregroundStyle(.white.opacity(0.85))
             Slider(value: value, in: range).tint(.white)
+        }
+    }
+}
+
+// How much of the screen each colour covers, as one bar with the names and percentages under it.
+struct ColourShares: View {
+    let shares: [Share]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Colours on screen").font(.footnote).foregroundStyle(.white.opacity(0.85))
+            GeometryReader { geo in
+                let total = max(0.0001, shares.reduce(0) { $0 + $1.fraction })
+                HStack(spacing: 2) {
+                    ForEach(shares) { share in
+                        Rectangle()
+                            .fill(share.color)
+                            .frame(width: max(2, geo.size.width * share.fraction / total - 2))
+                    }
+                }
+                .clipShape(Capsule())
+                .animation(.easeOut(duration: 0.2), value: shares)
+            }
+            .frame(height: 14)
+            FlowRow(shares: shares)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 16).fill(.black.opacity(0.45)))
+    }
+}
+
+private struct FlowRow: View {
+    let shares: [Share]
+    var body: some View {
+        let total = max(0.0001, shares.reduce(0) { $0 + $1.fraction })
+        ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 12) {
+            ForEach(shares) { share in
+                HStack(spacing: 4) {
+                    Circle().fill(share.color).frame(width: 8, height: 8)
+                    Text("\(share.name) \(Int((share.fraction / total * 100).rounded()))%")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+            }
+        }
         }
     }
 }
