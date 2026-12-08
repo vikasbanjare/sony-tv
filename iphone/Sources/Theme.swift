@@ -21,34 +21,73 @@ enum Theme {
                                      center: .center)
 }
 
+// The page: dark (or pale) with a few big, soft colour glows drifting slowly behind everything, so
+// Apple's glass on top has light to bend.
 struct Backdrop: View {
     @Environment(\.colorScheme) private var scheme
-    var body: some View { Theme.page(scheme).ignoresSafeArea() }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 15)) { time in
+            let t = time.date.timeIntervalSinceReferenceDate
+            GeometryReader { geo in
+                let w = geo.size.width, h = geo.size.height
+                ZStack {
+                    Theme.page(scheme)
+                    blob(0x6F8FFF, size: w * 1.1).position(x: w * (0.2 + 0.08 * sin(t / 7)), y: h * (0.18 + 0.04 * cos(t / 9)))
+                    blob(0xB46CF0, size: w * 0.9).position(x: w * (0.85 + 0.06 * cos(t / 8)), y: h * (0.5 + 0.05 * sin(t / 6)))
+                    blob(0x4FD1B0, size: w * 0.8).position(x: w * (0.3 + 0.07 * sin(t / 10)), y: h * (0.88 + 0.03 * cos(t / 7)))
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    private func blob(_ hex: UInt32, size: CGFloat) -> some View {
+        Circle()
+            .fill(Color(hex: hex).opacity(scheme == .dark ? 0.32 : 0.28))
+            .frame(width: size, height: size)
+            .blur(radius: size * 0.28)
+    }
 }
 
-// A pale card (charcoal in dark mode), softly lifted off the page.
+// A card of Apple glass (iOS 26); on older iOS a pale card, charcoal in dark mode.
 struct Card: ViewModifier {
     var radius: CGFloat
     var fill: Color?
     @Environment(\.colorScheme) private var scheme
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        content
-            .background(shape.fill(fill ?? Theme.surface(scheme))
-                .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.06), radius: 16, y: 8))
-            .overlay(shape.strokeBorder(scheme == .dark ? Color.white.opacity(0.07) : Color.white.opacity(0.9),
-                                        lineWidth: scheme == .dark ? 0.5 : 1))
+        if #available(iOS 26.0, *) {
+            content.glassEffect(fill.map { Glass.regular.tint($0) } ?? Glass.regular, in: shape)
+        } else {
+            content
+                .background(shape.fill(fill ?? Theme.surface(scheme))
+                    .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.06), radius: 16, y: 8))
+                .overlay(shape.strokeBorder(scheme == .dark ? Color.white.opacity(0.07) : Color.white.opacity(0.9),
+                                            lineWidth: scheme == .dark ? 0.5 : 1))
+        }
     }
 }
 
-// Frosted glass with a rainbow rim: for what floats (OK, the playback bar, Sync's controls).
+// Interactive Apple glass for what floats (OK, the playback bar, Sync's controls): it lifts and
+// glows under your finger. Older iOS: frosted material with a rainbow rim.
 struct Frost: ViewModifier {
     var radius: CGFloat
     @Environment(\.colorScheme) private var scheme
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: shape)
+        } else {
+            older(content, shape)
+        }
+    }
+
+    private func older(_ content: Content, _ shape: RoundedRectangle) -> some View {
         content
             .background(.ultraThinMaterial, in: shape)
             .background(shape.fill(scheme == .dark ? Color.white.opacity(0.04) : Color.white.opacity(0.45)))

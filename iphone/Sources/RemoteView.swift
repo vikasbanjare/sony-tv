@@ -510,17 +510,22 @@ struct CircleFace: ViewModifier {
     var lit: Bool
     @Environment(\.colorScheme) private var scheme
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .background(Circle().fill(lit ? Theme.lime : (scheme == .dark ? Color(hex: 0x0E0E0E) : Color(hex: 0xF7F7F7)))
-                .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.07), radius: 10, y: 5))
-            .overlay {
-                if scheme == .dark && !lit {
-                    Circle().strokeBorder(Theme.rim, lineWidth: 1.2).opacity(0.55)
-                } else {
-                    Circle().strokeBorder(.white.opacity(lit ? 0.3 : 0.9), lineWidth: 1)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(lit ? .regular.tint(Theme.lime).interactive() : .regular.interactive(), in: Circle())
+        } else {
+            content
+                .background(Circle().fill(lit ? Theme.lime : (scheme == .dark ? Color(hex: 0x0E0E0E) : Color(hex: 0xF7F7F7)))
+                    .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.07), radius: 10, y: 5))
+                .overlay {
+                    if scheme == .dark && !lit {
+                        Circle().strokeBorder(Theme.rim, lineWidth: 1.2).opacity(0.55)
+                    } else {
+                        Circle().strokeBorder(.white.opacity(lit ? 0.3 : 0.9), lineWidth: 1)
+                    }
                 }
-            }
+        }
     }
 }
 

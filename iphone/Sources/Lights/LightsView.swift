@@ -338,7 +338,7 @@ struct SyncView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Backdrop()
             ScrollView {
                 VStack(spacing: 14) {
                     header
