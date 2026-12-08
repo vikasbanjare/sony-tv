@@ -61,6 +61,8 @@ struct RemoteView: View {
         }
         .sheet(isPresented: $showLights) {
             LightsView()
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(38)
         }
         .sheet(isPresented: $showKeyboard) {
             KeyboardView()
@@ -88,20 +90,26 @@ struct RemoteView: View {
                     .font(.system(size: 32, weight: .regular))
                     .tracking(-0.8)
                     .foregroundStyle(Theme.ink(scheme))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
             Spacer()
             Button { showSetup = true } label: {
                 HStack(spacing: 6) {
                     Circle().fill(dotColor).frame(width: 7, height: 7)
                     Text(statusText)
-                        .font(.system(size: 14))
+                        .font(.system(size: 13))
                         .foregroundStyle(Theme.ink(scheme).opacity(0.75))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
-                .padding(.horizontal, 13)
+                .padding(.horizontal, 11)
                 .frame(height: 34)
-                .background(Capsule().fill(Theme.pill(scheme)))
+                .card(17)
             }
             .buttonStyle(Pressable())
+            CircleButton(symbol: "lightbulb.2", size: 42) { showLights = true }
+                .accessibilityLabel("Lights")
             CircleButton(symbol: "power", size: 42, active: tv.state == .on) { tv.power() }
         }
     }
@@ -204,10 +212,9 @@ struct RemoteView: View {
     }
 }
 
-// The volume card, like the reference's "103 mg/dl" card: a thin icon in a white circle, a label and a
-// grey hint, − and + in white circles, the TV's volume in big dark dot numbers, and a row of dots that
-// fills with it, the lime dot marking the level. Swipe left or right anywhere on the card to turn it
-// down or up, one step per 7 points, with a tick for each.
+// The volume card: a thin icon, "Volume", − and + (hold to keep going), and the volume as a tape:
+// one line of ticks curving away on a drum, with the level in a glass circle in the middle. Drag the
+// tape left to turn it up, right to turn it down: one step per tick, a click for each.
 @MainActor
 struct VolumeCard: View {
     let volume: Int?
@@ -215,10 +222,9 @@ struct VolumeCard: View {
     let step: (Int) -> Void
 
     @Environment(\.colorScheme) private var scheme
-    @State private var dragged = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 Image(systemName: muted ? "speaker.slash" : "speaker.wave.2")
                     .font(.system(size: 15, weight: .light))
@@ -229,7 +235,7 @@ struct VolumeCard: View {
                     Text(muted ? "Muted" : "Volume")
                         .font(.system(size: 16))
                         .foregroundStyle(Theme.ink(scheme))
-                    Text("Swipe to adjust")
+                    Text("Drag the tape")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.soft(scheme))
                 }
@@ -237,67 +243,15 @@ struct VolumeCard: View {
                 RepeatButton(symbol: "minus", width: 38, height: 38, circle: true) { step(-1) }
                 RepeatButton(symbol: "plus", width: 38, height: 38, circle: true) { step(1) }
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                DotDigits(text: volume.map { String(format: "%02ld", $0) } ?? "--", dot: 5.6, gap: 2.8,
-                          color: Theme.ink(scheme).opacity(muted ? 0.3 : 0.9))
-                    .id(volume ?? -1)
-                    .transition(.opacity)
-                Text("of 100")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.soft(scheme))
-                    .padding(.bottom, 1)
-            }
-            .animation(.easeOut(duration: 0.15), value: volume)
-            DotSlider(level: volume ?? 0, muted: muted)
+            TapeDial(value: volume.map { Double($0) }, range: 0...100, spacing: 9,
+                     accent: scheme == .dark ? Theme.lime : Color(hex: 0x3FAE5A),
+                     readout: volume.map { String($0) } ?? "--", dimmed: muted, step: step)
+                .padding(.horizontal, -6)
         }
-        .padding(18)
+        .padding(.horizontal, 18)
+        .padding(.top, 16)
+        .padding(.bottom, 4)
         .card()
-        .contentShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
-        .gesture(
-            DragGesture(minimumDistance: 6)
-                .onChanged { value in
-                    let steps = Int((value.translation.width / 7).rounded(.towardZero))
-                    let delta = steps - dragged
-                    guard delta != 0 else { return }
-                    dragged = steps
-                    tick()
-                    step(delta)
-                }
-                .onEnded { _ in dragged = 0 }
-        )
-    }
-}
-
-// A row of 25 dots, one for every 4 volume steps. Up to the level they're dark (white in dark mode),
-// past it faint, and the level itself is a lime dot.
-struct DotSlider: View {
-    let level: Int
-    var muted = false
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let ink = Theme.ink(scheme)
-        Canvas { context, size in
-            let count = 25
-            let gap = size.width / CGFloat(count)
-            let lit = level <= 0 ? 0 : Int((Double(min(level, 100)) / 100 * Double(count)).rounded(.up))
-            for i in 0..<count {
-                let center = CGPoint(x: gap * (CGFloat(i) + 0.5), y: size.height / 2)
-                if i == lit - 1 && !muted {
-                    let r: CGFloat = 7
-                    context.fill(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
-                                 with: .color(Theme.lime))
-                    context.stroke(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
-                                   with: .color(.black.opacity(0.08)), lineWidth: 1)
-                } else {
-                    let on = i < lit
-                    let r: CGFloat = on ? 2.6 : 2.1
-                    context.fill(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
-                                 with: .color(ink.opacity(on ? (muted ? 0.3 : 0.8) : 0.14)))
-                }
-            }
-        }
-        .frame(height: 16)
     }
 }
 
@@ -333,7 +287,6 @@ struct Clickpad: View {
             let shape = RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
             ZStack {
                 PadGlow()
-                Grain().opacity(0.45)
                 TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !(touching || fading))) { timeline in
                     Canvas { context, area in
                         let strength = touching ? 1 : max(0, 1 - timeline.date.timeIntervalSince(releasedAt) / 0.45)

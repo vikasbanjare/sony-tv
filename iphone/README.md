@@ -2,8 +2,9 @@
 
 A remote for a Sony BRAVIA (Google TV or Android TV) in the style of Apple's TV Remote: a big touch
 surface (swipe to move, keep your finger down to keep going, tap the middle for OK, hold an edge to
-repeat), seek back and forward, Play/Pause, Back, Home, Mute, Input, a volume rocker you can hold,
-power, and Netflix, YouTube, Prime Video and JioHotstar one tap away.
+repeat), seek back and forward, Play/Pause, Back, Home, Mute, Input, a volume tape you drag (or − and +
+to hold), power, and Netflix, YouTube, Prime Video and JioHotstar one tap away. The bulb button at the
+top opens Lights: your Wi-Fi lights, their brightness and colour, and Sync with TV.
 
 It talks straight to the TV over your Wi-Fi with the TV's own *Simple IP control*. Nothing runs on the TV.
 
