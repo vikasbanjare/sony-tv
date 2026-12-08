@@ -214,66 +214,99 @@ struct MiKeyView: View {
     }
 }
 
-// Full screen while the lights follow the TV: what the camera sees, the colour it's sending, and Stop.
+// Full screen while the lights follow the TV: the camera's view with a box to fit the TV in, a zoom
+// slider, the colour being sent, and Stop.
 @MainActor
 struct SyncView: View {
     @ObservedObject var bus: LightBus
     @StateObject private var sampler = ColorSampler()
     @Environment(\.dismiss) private var dismiss
     @State private var intensity = 0.6
+    @State private var zoom = 1.0
+
+    // Where the TV should be: a wide box across the middle of the screen.
+    private let box = CGRect(x: 0.06, y: 0.26, width: 0.88, height: 0.3)
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            CameraPreview(session: sampler.session)
-                .ignoresSafeArea()
-                .opacity(0.55)
-            VStack(spacing: 18) {
-                Text("Point the camera at the TV")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .padding(.top, 24)
-                Spacer()
-                Circle()
-                    .fill(sampler.color)
-                    .frame(width: 120, height: 120)
-                    .shadow(color: sampler.color.opacity(0.9), radius: 40)
-                    .overlay(Circle().stroke(.white.opacity(0.6), lineWidth: 2))
-                    .animation(.easeOut(duration: 0.15), value: sampler.color)
-                if sampler.denied {
-                    Text("Camera access is off. Turn it on in Settings → TV Remote → Camera.")
-                        .font(.footnote)
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                }
-                Spacer()
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Colour strength").font(.footnote).foregroundStyle(.white.opacity(0.8))
-                    Slider(value: $intensity, in: 0...1)
-                        .tint(.white)
-                }
-                .padding(.horizontal, 28)
-                Button {
-                    haptic()
-                    dismiss()
-                } label: {
-                    Text("Stop")
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                CameraPreview(session: sampler.session)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .opacity(0.8)
+                // Darken everything outside the box, so it's clear what's being read.
+                Rectangle()
+                    .fill(.black.opacity(0.55))
+                    .mask {
+                        Rectangle()
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .frame(width: box.width * geo.size.width, height: box.height * geo.size.height)
+                                    .position(x: box.midX * geo.size.width, y: box.midY * geo.size.height)
+                                    .blendMode(.destinationOut)
+                            }
+                            .compositingGroup()
+                    }
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(.white, lineWidth: 2)
+                    .frame(width: box.width * geo.size.width, height: box.height * geo.size.height)
+                    .position(x: box.midX * geo.size.width, y: box.midY * geo.size.height)
+
+                VStack(spacing: 14) {
+                    Text("Fit the TV screen inside the box")
                         .font(.headline)
-                        .foregroundStyle(.black)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .background(Capsule().fill(.white))
+                        .foregroundStyle(.white)
+                        .padding(.top, 64)
+                    Spacer()
+                    HStack(spacing: 14) {
+                        Circle()
+                            .fill(sampler.color)
+                            .frame(width: 56, height: 56)
+                            .shadow(color: sampler.color.opacity(0.9), radius: 18)
+                            .overlay(Circle().stroke(.white.opacity(0.7), lineWidth: 2))
+                            .animation(.easeOut(duration: 0.15), value: sampler.color)
+                        Text("Sending this colour to your lights")
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.85))
+                        Spacer()
+                    }
+                    if sampler.denied {
+                        Text("Camera access is off. Turn it on in Settings → TV Remote → Camera.")
+                            .font(.footnote)
+                            .foregroundStyle(.white)
+                    }
+                    slider("Zoom (if the TV is small or far away)", value: $zoom, range: 1...5)
+                    slider("Colour strength", value: $intensity, range: 0...1)
+                    Button {
+                        haptic()
+                        dismiss()
+                    } label: {
+                        Text("Stop")
+                            .font(.headline)
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                            .background(Capsule().fill(.white))
+                    }
+                    .padding(.bottom, 40)
                 }
-                .padding(.horizontal, 28)
-                .padding(.bottom, 20)
+                .padding(.horizontal, 24)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear {
+                sampler.viewSize = geo.size   // the whole screen: the preview and the box share it
+                sampler.box = box
             }
         }
+        .ignoresSafeArea()
         .onChange(of: intensity) { _, value in sampler.intensity = value }
+        .onChange(of: zoom) { _, value in sampler.zoom(value) }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             sampler.intensity = intensity
-            sampler.onColor = { [weak bus] r, g, b, v in
-                bus?.setColor(r: r, g: g, b: b, brightness: v, live: true)
+            sampler.onColor = { [weak bus] reading in
+                bus?.setColor(r: reading.r, g: reading.g, b: reading.b, brightness: reading.brightness,
+                              live: true, white: reading.white)
             }
             bus.startLive()
             sampler.start()
@@ -283,6 +316,13 @@ struct SyncView: View {
             sampler.onColor = nil
             sampler.stop()
             bus.stopLive()
+        }
+    }
+
+    private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.footnote).foregroundStyle(.white.opacity(0.85))
+            Slider(value: value, in: range).tint(.white)
         }
     }
 }

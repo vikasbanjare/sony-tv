@@ -153,9 +153,10 @@ final class LightBus: ObservableObject {
 
     // Colour (0-1 each) and brightness (0-1) for every light that's on. "live" is the TV sync:
     // at most 15 updates a second, sent the fastest way each light allows.
-    func setColor(r: Double, g: Double, b: Double, brightness: Double, live: Bool = false) {
+    // "white": the TV picture is near white/grey, so the lights show plain daylight white instead of a tint.
+    func setColor(r: Double, g: Double, b: Double, brightness: Double, live: Bool = false, white: Bool = false) {
         if live {
-            guard Date().timeIntervalSince(lastLive) >= 1.0 / 15 else { return }
+            guard Date().timeIntervalSince(lastLive) >= 1.0 / 12 else { return }
             lastLive = Date()
         }
         let red = Int((max(0, min(1, r)) * 255).rounded())
@@ -165,11 +166,14 @@ final class LightBus: ObservableObject {
         for light in lights where light.on {
             switch light.kind {
             case .wiz:
-                wiz.send(#"{"method":"setPilot","params":{"state":true,"r":\#(red),"g":\#(green),"b":\#(blue),"dimming":\#(dim)}}"#,
-                         to: light.ip)
+                // Colours use only the colour LEDs (c and w off), so the white LEDs don't wash them out.
+                let pilot = white
+                    ? #"{"method":"setPilot","params":{"state":true,"temp":5000,"dimming":\#(dim)}}"#
+                    : #"{"method":"setPilot","params":{"state":true,"r":\#(red),"g":\#(green),"b":\#(blue),"c":0,"w":0,"dimming":\#(dim)}}"#
+                wiz.send(pilot, to: light.ip)
             case .yeelight:
                 let rgb = max(1, (red << 16) | (green << 8) | blue)
-                yeelight(light.ip).command("set_scene", ["color", rgb, max(1, dim)], live: live)
+                yeelight(light.ip).command("set_scene", white ? ["ct", 5000, max(1, dim)] : ["color", rgb, max(1, dim)], live: live)
             case .mi:
                 mi(light)?.color(red: red, green: green, blue: blue, brightness: dim, live: live)
             }
