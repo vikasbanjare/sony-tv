@@ -13,10 +13,15 @@ import Network
 //   Command: 32-byte header (magic 0x2131, length, 0, device ID, stamp, MD5 checksum) + the JSON
 //            command, AES-128-CBC with key = MD5(token), iv = MD5(key + token).
 enum MiError: LocalizedError {
-    case noAnswer, badKey, device(String)
+    case noHello, noAnswer, badKey, device(String)
     var errorDescription: String? {
         switch self {
-        case .noAnswer: return "The light didn't answer. Check the key and that the light is switched on."
+        case .noHello:
+            return "Nothing answered at this IP address. The light may have a new address: tap Scan for lights, "
+                + "then add the key on the light the scan finds (match it by its ID)."
+        case .noAnswer:
+            return "The light is there but ignored the key, so the key belongs to a different light. Match the light's "
+                + "ID shown here with the ID in the key tool's list, and use the token on that line."
         case .badKey: return "That key isn't right: it should be 32 letters and numbers (0-9, a-f)."
         case .device(let text): return "The light said: \(text)"
         }
@@ -35,7 +40,7 @@ final class MiioLink {
     private let iv: [UInt8]
 
     private var connection: NWConnection?
-    private var deviceID: UInt32 = 0
+    private(set) var deviceID: UInt32 = 0
     private var deviceStamp: UInt32 = 0
     private var helloAt = Date.distantPast
     private var helloWaiters: [CheckedContinuation<Bool, Never>] = []
@@ -93,12 +98,12 @@ final class MiioLink {
     // MARK: Protocol
 
     func call(_ method: String, _ params: [Any]) async throws -> Any? {
-        guard await handshake() else { throw MiError.noAnswer }
+        guard await handshake() else { throw MiError.noHello }
         nextID += 1
         let id = nextID
         let payload: [String: Any] = ["id": id, "method": method, "params": params]
         guard let json = try? JSONSerialization.data(withJSONObject: payload),
-              let packet = packet([UInt8](json)) else { throw MiError.badKey }
+              let packet = packet([UInt8](json) + [0]) else { throw MiError.badKey }
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any?, Error>) in
             replies[id] = continuation
             connection?.send(content: packet, completion: .idempotent)
@@ -206,11 +211,12 @@ final class MiioLink {
     // MARK: Finding miIO devices on the Wi-Fi
 
     // Sends the hello to every address; whatever answers is a Xiaomi device.
-    nonisolated static func discover(_ hosts: [String]) async -> [String] {
-        await withCheckedContinuation { (continuation: CheckedContinuation<[String], Never>) in
+    // Returns address → device ID (the same "ID" the key tool lists next to each token).
+    nonisolated static func discover(_ hosts: [String]) async -> [String: UInt32] {
+        await withCheckedContinuation { (continuation: CheckedContinuation<[String: UInt32], Never>) in
             DispatchQueue.global().async {
                 let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
-                guard fd >= 0 else { continuation.resume(returning: []); return }
+                guard fd >= 0 else { continuation.resume(returning: [:]); return }
                 defer { Darwin.close(fd) }
                 var timeout = timeval(tv_sec: 0, tv_usec: 150_000)
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -219,11 +225,11 @@ final class MiioLink {
                         var address = sockaddr_in()
                         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
                         address.sin_family = sa_family_t(AF_INET)
-                        address.sin_port = port.bigEndian
+                        address.sin_port = MiioLink.port.bigEndian
                         guard inet_pton(AF_INET, ip, &address.sin_addr) == 1 else { continue }
                         _ = withUnsafePointer(to: &address) { pointer in
                             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                                hello.withUnsafeBytes { raw in
+                                MiioLink.hello.withUnsafeBytes { raw in
                                     sendto(fd, raw.baseAddress, raw.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
                                 }
                             }
@@ -231,7 +237,7 @@ final class MiioLink {
                     }
                     usleep(150_000)
                 }
-                var found = Set<String>()
+                var found: [String: UInt32] = [:]
                 let deadline = Date().addingTimeInterval(2.0)
                 var buffer = [UInt8](repeating: 0, count: 256)
                 while Date() < deadline {
@@ -247,9 +253,9 @@ final class MiioLink {
                     guard count >= 32, buffer[0] == 0x21, buffer[1] == 0x31 else { continue }
                     var name = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
                     inet_ntop(AF_INET, &from.sin_addr, &name, socklen_t(INET_ADDRSTRLEN))
-                    found.insert(String(cString: name))
+                    found[String(cString: name)] = MiioLink.be32(buffer, 8)
                 }
-                continuation.resume(returning: Array(found))
+                continuation.resume(returning: found)
             }
         }
     }
@@ -274,7 +280,7 @@ final class MiioLink {
         Array(Insecure.MD5.hash(data: Data(data)))
     }
 
-    private static func be32(_ data: [UInt8], _ at: Int) -> UInt32 {
+    nonisolated private static func be32(_ data: [UInt8], _ at: Int) -> UInt32 {
         UInt32(data[at]) << 24 | UInt32(data[at + 1]) << 16 | UInt32(data[at + 2]) << 8 | UInt32(data[at + 3])
     }
 

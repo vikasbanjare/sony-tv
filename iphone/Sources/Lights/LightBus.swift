@@ -17,6 +17,7 @@ struct Light: Identifiable, Hashable, Codable {
     var name: String
     var on = true
     var token: String? = nil   // Mi Home lights: the key from the Xiaomi account
+    var deviceID: UInt32? = nil // Mi Home lights: the ID the key tool lists next to the key
     var id: String { kind.rawValue + "@" + ip }
 
     var brand: String {
@@ -62,7 +63,7 @@ final class LightBus: ObservableObject {
         async let yeeFound = YeelightLink.discover(hosts)
         async let miFound = MiioLink.discover(hosts)
         let (wizzes, yees, xiaomis) = await (wizFound, yeeFound, miFound)
-        let newMi = xiaomis.filter { ip in !yees.contains(ip) && wizzes[ip] == nil }
+        let newMi = xiaomis.filter { !yees.contains($0.key) && wizzes[$0.key] == nil }
         var all = lights
         for (ip, mac) in wizzes where !all.contains(where: { $0.kind == .wiz && $0.ip == ip }) {
             all.append(Light(kind: .wiz, ip: ip, name: "WiZ light " + String(mac.suffix(4)).uppercased()))
@@ -70,8 +71,13 @@ final class LightBus: ObservableObject {
         for ip in yees where !all.contains(where: { $0.kind == .yeelight && $0.ip == ip }) {
             all.append(Light(kind: .yeelight, ip: ip, name: "Mi light " + (ip.split(separator: ".").last.map(String.init) ?? "")))
         }
-        for ip in newMi where !all.contains(where: { $0.ip == ip }) {
-            all.append(Light(kind: .mi, ip: ip, name: "Mi Home light " + (ip.split(separator: ".").last.map(String.init) ?? "")))
+        for (ip, did) in newMi {
+            if let index = all.firstIndex(where: { $0.kind == .mi && $0.ip == ip }) {
+                all[index].deviceID = did
+            } else if !all.contains(where: { $0.ip == ip }) {
+                all.append(Light(kind: .mi, ip: ip, name: "Mi Home light " + (ip.split(separator: ".").last.map(String.init) ?? ""),
+                                 deviceID: did))
+            }
         }
         lights = all.sorted { $0.name < $1.name }
         save()

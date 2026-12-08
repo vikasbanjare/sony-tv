@@ -122,10 +122,17 @@ struct LightsView: View {
     private func lightLabel(_ light: Light) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(light.name)
-            Text(light.needsKey ? "\(light.brand) · \(light.ip) · needs its key" : "\(light.brand) · \(light.ip)")
+            Text(detail(light))
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private func detail(_ light: Light) -> String {
+        var parts = [light.brand, light.ip]
+        if let did = light.deviceID { parts.append("ID \(did)") }
+        if light.needsKey { parts.append("needs its key") }
+        return parts.joined(separator: " · ")
     }
 
     private func sendPick() {
@@ -153,7 +160,8 @@ struct MiKeyView: View {
             Form {
                 Section {
                     if let light {
-                        LabeledContent("Light", value: light.ip)
+                        LabeledContent("IP address", value: light.ip)
+                        if let did = light.deviceID { LabeledContent("ID", value: String(did)) }
                     } else {
                         TextField("IP address, like 192.168.1.23", text: $ip)
                             .keyboardType(.numbersAndPunctuation)
@@ -164,8 +172,8 @@ struct MiKeyView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } footer: {
-                    Text("The key and IP address come from the Xiaomi key tool on your Mac. Match the IP address shown here "
-                         + "to the one the tool lists next to the light, and copy that light's token.")
+                    Text("The key comes from the Xiaomi key tool on your Mac. Find the line in its list with the same ID "
+                         + "(or IP) as this light, and copy the TOKEN from that line.")
                 }
                 Section {
                     Button {
