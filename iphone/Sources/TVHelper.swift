@@ -7,6 +7,7 @@ import Network
 //   "open <package>"  → "ok" or "no"
 //   "icon <package>"  → the app's own TV banner (its logo) as base64 PNG, or "-"
 //   "appicon <package>" → the app's square icon as base64 PNG, or "-"
+//   "flash"           → "ok", then the TV flashes black, white, red, green and blue (Sync with TV)
 @MainActor
 final class TVHelper {
     static let port: NWEndpoint.Port = 8642
@@ -25,6 +26,11 @@ final class TVHelper {
     func open(_ package: String) async throws -> Bool {
         let answer = try await request("open \(package)", until: "\n")
         return answer.hasPrefix("ok")
+    }
+
+    // Asks the TV to flash its calibration colours (about 2.3 s, starting now) for Sync with TV.
+    func flash() async throws -> Bool {
+        try await request("flash", until: "\n").hasPrefix("ok")
     }
 
     // The app's square icon (newer home screens), for an iPhone-style rounded icon.

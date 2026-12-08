@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMotion
 import SwiftUI
 import UIKit
 import Vision
@@ -34,53 +35,57 @@ struct Smooth {
     }
 
     // Faint colour → white light. Otherwise the hue, richer as the strength slider goes up.
+    // Easy on the eyes in a dark room: a white or very pale picture never turns the lights bright
+    // white. White is warm (see LightBus.apply) and held to 40%; pale colours to 60%.
     func reading(intensity: Double) -> TVColor {
         let white = s < 0.18 - intensity * 0.1
         let (h, _, _) = ColorSampler.hsv(r, g, b)
         let out = ColorSampler.rgb(h, white ? 0 : min(1, s * (1.6 + intensity * 2.5)), 1)
-        return TVColor(r: out.0, g: out.1, b: out.2, brightness: max(0.12, min(1, v * 2.2)), white: white)
+        let cap = white ? 0.4 : (s < 0.35 ? 0.6 : 1)
+        return TVColor(r: out.0, g: out.1, b: out.2, brightness: max(0.12, min(cap, pow(v, 0.45) * 1.1)), white: white)
     }
 }
 
-// Reads the TV's colour through the iPhone's back camera. The TV won't share its picture over the
-// network (Netflix, Prime and the rest block screen capture), so the camera is the colour sensor:
-// prop the iPhone up facing the screen and the lights follow what's on it.
+// Reads the TV's colour through the iPhone's back camera. The TV won't share its picture (Netflix and
+// the rest block screen capture), so the camera is the colour sensor.
 //
-// To see the colours the TV shows rather than what a camera thinks looks nice:
-//   - white balance is locked to daylight (6500 K, what TVs are made to), so a blue scene stays blue
-//     instead of being "corrected" to grey;
-//   - exposure is held down, so the bright screen isn't burnt out to white;
-//   - only the TV is read. It finds the TV by itself: for the first couple of seconds it watches for
-//     the part of the picture that moves and glows (a playing TV) while the room stays still, then
-//     Apple's rectangle detection snaps that to the screen's exact edges. The iPhone can sit anywhere,
-//     off to one side or at an angle; the TV just has to be in view and playing something.
-// The colour is then turned into a hue: grey scenes become white light, coloured scenes become that
-// colour at full strength, and it's smoothed so the lights don't flicker.
+// To know exactly where the screen is and what its colours look like to this camera, our TV home
+// screen app flashes the whole screen for about two seconds when sync starts: black, white, black,
+// white, red, green, blue (RemoteService.java, "flash"). With the camera's exposure and white balance
+// held still:
+//   - the screen is every part of the picture that swings from black to white (the room barely
+//     changes), so its outline is exact, wherever the iPhone sits and whatever is playing;
+//   - pure red, green and blue on this TV, as this camera sees them, give a 3 x 3 colour correction,
+//     so what's read is the colour the TV is showing, not the camera's idea of it. White too bright
+//     for the camera (burnt out)? It flashes again a little darker.
+// Then it zooms in on the TV. If the iPhone is moved (the gyro notices), it finds the TV again once it's
+// still. If the TV app can't be reached, it falls back to Apple's rectangle detection, and you can tap
+// the TV to pick it.
 final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     @Published private(set) var color = Color.black
     @Published private(set) var running = false
     @Published private(set) var denied = false
-
     // How much of the screen each main colour covers, for the bar on the sync screen.
     @Published private(set) var shares: [Share] = []
     // The latest colours for each part of the picture.
     @Published private(set) var scene: [Follow: TVColor] = [:]
-    // Called on the main thread about 12 times a second.
+    // Called on the main thread about 15 times a second.
     @MainActor var onScene: (([Follow: TVColor]) -> Void)?
-    // 0 = colours as the camera sees them, 1 = much richer.
+    // 0 = colours as they are, 1 = much richer.
     var intensity: Double = 0.6
 
     // The TV's screen in the camera picture: its corners (top left, top right, bottom right, bottom
-    // left), each 0-1 across and down the picture. nil while looking for it, or if it wasn't found.
+    // left), each 0-1 across and down the picture. nil while looking for it.
     @Published private(set) var screen: [CGPoint]?
     @Published private(set) var looking = true
-    @Published private(set) var lost = false        // not found: reading the middle of the picture
+    @Published private(set) var lost = false          // not found: reading the middle of the picture
+    @Published private(set) var calibrated = false    // colours corrected by the TV's own flash
     @Published private(set) var frameSize = CGSize(width: 480, height: 640)
-    // A short tip while looking ("Hold the iPhone still").
     @Published private(set) var hint: String?
 
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "lights.camera")
+    private let motion = CMMotionManager()
     private var configured = false
     private var camera: AVCaptureDevice?
     private var lastSent = Date.distantPast
@@ -99,43 +104,10 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     }
 
     func stop() {
+        motion.stopDeviceMotionUpdates()
         queue.async {
             if self.session.isRunning { self.session.stopRunning() }
             DispatchQueue.main.async { self.running = false }
-        }
-    }
-
-    // Look for the TV again (after moving the iPhone, say).
-    @MainActor
-    func findAgain() {
-        looking = true
-        lost = false
-        screen = nil
-        hint = nil
-        queue.async {
-            self.tries = 0
-            self.resetFinding()
-            self.setZoom(1)
-            self.meter(at: CGPoint(x: 0.5, y: 0.5))
-        }
-    }
-
-    // You tapped the TV on the screen: this point (0-1 of the camera picture as it's shown now).
-    @MainActor
-    func pick(at point: CGPoint) {
-        looking = true
-        lost = false
-        screen = nil
-        hint = nil
-        queue.async {
-            self.tries = 0
-            self.resetFinding()
-            // Back to no zoom first; the point moves with it.
-            let z = self.zoomFactor
-            let p = CGPoint(x: 0.5 + (point.x - 0.5) / z, y: 0.5 + (point.y - 0.5) / z)
-            self.setZoom(1)
-            self.pickPoint = p
-            self.pickWait = 4
         }
     }
 
@@ -143,10 +115,13 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         queue.async {
             if !self.configured { self.configure() }
             if !self.session.isRunning { self.session.startRunning() }
-            self.lockColours()
-            self.setZoom(1)
-            self.meter(at: CGPoint(x: 0.5, y: 0.5))
-            DispatchQueue.main.async { self.running = self.session.isRunning }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.running = self.session.isRunning
+                    self.watchMotion()
+                    self.findAgain()
+                }
+            }
         }
     }
 
@@ -164,7 +139,7 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         output.alwaysDiscardsLateVideoFrames = true
         output.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(output) { session.addOutput(output) }
-        // Upright frames, the same way round as the preview, so the box lines up.
+        // Upright frames, the same way round as the preview, so the outline lines up.
         if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
         }
@@ -172,8 +147,103 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         configured = true
     }
 
-    // Daylight white balance, darker exposure. Done once the camera is running.
-    private func lockColours() {
+    // MARK: Finding the TV
+
+    // Find the TV (again): flash it, or fall back to looking for a rectangle.
+    @MainActor
+    func findAgain() {
+        run += 1
+        looking = true
+        lost = false
+        screen = nil
+        hint = nil
+        reference = nil
+        queue.async {
+            self.quad = nil
+            self.correction = nil
+            self.recording = false
+            self.readMiddle = false
+            self.wantRectangle = nil
+            self.setZoom(1)
+            self.autoExposure()
+        }
+        calibrated = false
+        calibrate(attempt: 0, run: run)
+    }
+
+    // You tapped the TV on the screen: this point (0-1 of the camera picture as it's shown now).
+    @MainActor
+    func pick(at point: CGPoint) {
+        run += 1
+        looking = true
+        lost = false
+        screen = nil
+        hint = nil
+        queue.async {
+            let z = self.zoomFactor
+            self.quad = nil
+            self.readMiddle = false
+            self.setZoom(1)
+            self.wantRectangle = CGPoint(x: 0.5 + (point.x - 0.5) / z, y: 0.5 + (point.y - 0.5) / z)
+            self.rectangleWait = 4
+        }
+    }
+
+    @MainActor private var run = 0
+
+    @MainActor
+    private func calibrate(attempt: Int, run: Int) {
+        Task { @MainActor in
+            // Let the exposure settle on the picture first (and after a darker retry).
+            try? await Task.sleep(for: .milliseconds(attempt == 0 ? 900 : 400))
+            guard run == self.run else { return }
+            await self.onQueue {
+                self.lockExposure(darker: attempt > 0)
+                self.frames.removeAll(keepingCapacity: true)
+                self.recording = true
+            }
+            let helper = TVHelper()
+            helper.host = (UserDefaults.standard.string(forKey: "host") ?? "192.168.1.50").trimmingCharacters(in: .whitespaces)
+            let flashed = (try? await helper.flash()) ?? false
+            guard run == self.run else { return }
+            guard flashed else {
+                await self.onQueue { self.recording = false; self.wantRectangle = CGPoint(x: -1, y: -1) }
+                self.hint = "Couldn't reach the TV app, so this is a guess. Tap the TV if it's wrong"
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(2800))
+            guard run == self.run else { return }
+            let result: Calibration? = await withCheckedContinuation { done in
+                self.queue.async {
+                    self.recording = false
+                    done.resume(returning: self.analyse())
+                }
+            }
+            guard run == self.run else { return }
+            if let result, result.clipped, attempt == 0 {
+                self.calibrate(attempt: 1, run: run)
+            } else if let result {
+                self.queue.async {
+                    self.correction = (result.inverse, result.black)
+                    self.lock(result.corners)
+                }
+                self.calibrated = true
+            } else {
+                await self.onQueue { self.wantRectangle = CGPoint(x: -1, y: -1) }
+                self.hint = "Couldn't see the TV flash. Make sure the whole TV is in view"
+            }
+        }
+    }
+
+    private func onQueue(_ work: @escaping () -> Void) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async { work(); done.resume() }
+        }
+    }
+
+    // The camera's own exposure (a little dark, so the screen isn't burnt out), white balance held at
+    // daylight (6500 K, what TVs are made to) so a blue scene stays blue.
+    private func autoExposure() {
         guard let camera, (try? camera.lockForConfiguration()) != nil else { return }
         defer { camera.unlockForConfiguration() }
         if camera.isWhiteBalanceModeSupported(.locked) {
@@ -185,56 +255,308 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
             camera.setWhiteBalanceModeLocked(with: gains, completionHandler: nil)
         }
         if camera.isExposureModeSupported(.continuousAutoExposure) { camera.exposureMode = .continuousAutoExposure }
-        camera.setExposureTargetBias(max(camera.minExposureTargetBias, -1.5), completionHandler: nil)
+        camera.setExposureTargetBias(max(camera.minExposureTargetBias, -2), completionHandler: nil)
         if camera.isLowLightBoostSupported { camera.automaticallyEnablesLowLightBoostWhenAvailable = false }
     }
+
+    // Holds the exposure where it is (or 2.5 times darker), so the flash and the picture after it are
+    // measured the same way.
+    private func lockExposure(darker: Bool) {
+        guard let camera, (try? camera.lockForConfiguration()) != nil else { return }
+        defer { camera.unlockForConfiguration() }
+        if !darker {
+            if camera.isExposureModeSupported(.locked) { camera.exposureMode = .locked }
+            return
+        }
+        guard camera.isExposureModeSupported(.custom) else { return }
+        let format = camera.activeFormat
+        let wanted = camera.iso * 0.4
+        let iso = max(format.minISO, wanted)
+        var duration = camera.exposureDuration
+        if wanted < format.minISO {
+            duration = CMTimeMultiplyByFloat64(duration, multiplier: Float64(wanted / format.minISO))
+            if CMTimeCompare(duration, format.minExposureDuration) < 0 { duration = format.minExposureDuration }
+        }
+        camera.setExposureModeCustom(duration: duration, iso: iso, completionHandler: nil)
+    }
+
+    // Sets the camera's zoom (1 = none, at most 4) and says what it became.
+    @discardableResult
+    private func setZoom(_ factor: CGFloat) -> CGFloat? {
+        guard let camera, (try? camera.lockForConfiguration()) != nil else { return nil }
+        let z = max(1, min(min(4, camera.activeFormat.videoMaxZoomFactor), factor))
+        camera.videoZoomFactor = z
+        camera.unlockForConfiguration()
+        zoomFactor = z
+        return z
+    }
+
+    // Uses these corners (of the unzoomed picture) and zooms in on them, keeping the whole TV in view.
+    private func lock(_ found: [CGPoint]) {
+        var corners = found
+        let box = Self.bounds(found)
+        let reach = max(0.5 - box.minX, box.maxX - 0.5, 0.5 - box.minY, box.maxY - 0.5)
+        let z = max(1, min(0.46 / max(0.05, Double(reach)), 0.8 / max(0.05, Double(box.width))))
+        if z > 1.15, let applied = setZoom(CGFloat(z)) {
+            corners = found.map { CGPoint(x: 0.5 + ($0.x - 0.5) * applied, y: 0.5 + ($0.y - 0.5) * applied) }
+        }
+        quad = corners
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                self.screen = corners
+                self.looking = false
+                self.lost = false
+                self.reference = self.motion.deviceMotion?.attitude
+            }
+        }
+    }
+
+    // MARK: The flash
+
+    struct Calibration {
+        var corners: [CGPoint]
+        var inverse: [Double]                    // 3 x 3, camera colour → the TV's own colour
+        var black: (Double, Double, Double)
+        var clipped: Bool
+    }
+
+    private static let gw = 48, gh = 64          // cells across and down the upright picture
+    private static let taps: [(Float, Float)] = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+    private static let middle = [CGPoint(x: 0.1, y: 0.3), CGPoint(x: 0.9, y: 0.3),
+                                 CGPoint(x: 0.9, y: 0.6), CGPoint(x: 0.1, y: 0.6)]
+
+    private var quad: [CGPoint]?
+    private var correction: (inverse: [Double], black: (Double, Double, Double))?
+    private var recording = false
+    private var readMiddle = false               // not found: read the middle of the picture
+    private var frames: [[Float]] = []
+    private var wantRectangle: CGPoint?          // (-1, -1): the best rectangle anywhere
+    private var rectangleWait = 0
+    private var zoomFactor: CGFloat = 1
+    private var frameNote = CGSize.zero
+
+    // The colour (linear light) of each cell of one frame: r, g, b per cell.
+    private func grid(_ bytes: UnsafeMutablePointer<UInt8>, row: Int, width: Int, height: Int) -> [Float] {
+        let gw = Self.gw, gh = Self.gh
+        var out = [Float](repeating: 0, count: gw * gh * 3)
+        for j in 0..<gh {
+            for i in 0..<gw {
+                var r: Float = 0, g: Float = 0, b: Float = 0
+                for (dx, dy) in Self.taps {
+                    let px = min(width - 1, Int((Float(i) + dx) / Float(gw) * Float(width)))
+                    let py = min(height - 1, Int((Float(j) + dy) / Float(gh) * Float(height)))
+                    let p = bytes + py * row + px * 4
+                    b += Self.linearF[Int(p[0])]; g += Self.linearF[Int(p[1])]; r += Self.linearF[Int(p[2])]
+                }
+                let k = (j * gw + i) * 3
+                out[k] = r / 4; out[k + 1] = g / 4; out[k + 2] = b / 4
+            }
+        }
+        return out
+    }
+
+    // Where the screen is, and its colours, from the recorded flash. nil if no flash was seen.
+    private func analyse() -> Calibration? {
+        let cells = Self.gw * Self.gh
+        guard frames.count >= 20 else { return nil }
+        func luma(_ f: [Float], _ k: Int) -> Float { 0.2126 * f[k * 3] + 0.7152 * f[k * 3 + 1] + 0.0722 * f[k * 3 + 2] }
+
+        // How far each cell swings over the flash. The screen goes from black to full white; the room,
+        // lit a little by it, swings far less.
+        var swing = [Float](repeating: 0, count: cells)
+        for k in 0..<cells {
+            var low = Float.greatestFiniteMagnitude, high: Float = 0
+            for f in frames { let l = luma(f, k); low = min(low, l); high = max(high, l) }
+            swing[k] = high - low
+        }
+        let top = swing.sorted()[Int(Double(cells) * 0.995)]
+        guard top > 0.08 else { return nil }
+        let on = swing.map { $0 >= top * 0.35 }
+        let screenCells = Self.biggestPatch(on, gw: Self.gw, gh: Self.gh)
+        guard screenCells.count >= 12,
+              let corners = Self.corners(of: screenCells, gw: Self.gw, gh: Self.gh),
+              Self.convex(corners) else { return nil }
+        let inside = Self.cellsInside(corners, gw: Self.gw, gh: Self.gh).count
+        guard inside > 0, Double(screenCells.count) / Double(inside) >= 0.6 else { return nil }
+
+        // The screen's colour in each frame, away from its edges.
+        let set = Set(screenCells)
+        var core = screenCells.filter { k in
+            let i = k % Self.gw
+            return set.contains(k - Self.gw) && set.contains(k + Self.gw)
+                && i > 0 && i < Self.gw - 1 && set.contains(k - 1) && set.contains(k + 1)
+        }
+        if core.isEmpty { core = screenCells }
+        let means: [(Double, Double, Double)] = frames.map { f in
+            var r = 0.0, g = 0.0, b = 0.0
+            for k in core { r += Double(f[k * 3]); g += Double(f[k * 3 + 1]); b += Double(f[k * 3 + 2]) }
+            let n = Double(core.count)
+            return (r / n, g / n, b / n)
+        }
+        // Each test colour: the frames that show it most (a frame caught mid-change shows it less).
+        func strongest(_ score: ((Double, Double, Double)) -> Double) -> (Double, Double, Double) {
+            let scores = means.map(score)
+            let best = scores.max() ?? 0, worst = scores.min() ?? 0
+            let picked = means.indices.filter { scores[$0] >= best - (best - worst) * 0.08 }
+            let n = Double(picked.count)
+            return (picked.reduce(0) { $0 + means[$1].0 } / n, picked.reduce(0) { $0 + means[$1].1 } / n,
+                    picked.reduce(0) { $0 + means[$1].2 } / n)
+        }
+        let black = strongest { -($0.0 + $0.1 + $0.2) }
+        let white = strongest { $0.0 + $0.1 + $0.2 }
+        let red = strongest { ($0.0 - black.0) - ($0.1 - black.1) - ($0.2 - black.2) }
+        let green = strongest { ($0.1 - black.1) - ($0.0 - black.0) - ($0.2 - black.2) }
+        let blue = strongest { ($0.2 - black.2) - ($0.0 - black.0) - ($0.1 - black.1) }
+        let clipped = max(white.0, white.1, white.2) > 0.9
+
+        // Camera colour = M x TV colour + black, with M's columns the camera's view of pure red, green
+        // and blue. If those don't add up to the white it saw (a frame was missed), use white alone.
+        let w = (white.0 - black.0, white.1 - black.1, white.2 - black.2)
+        let m = [red.0 - black.0, green.0 - black.0, blue.0 - black.0,
+                 red.1 - black.1, green.1 - black.1, blue.1 - black.1,
+                 red.2 - black.2, green.2 - black.2, blue.2 - black.2]
+        let sums = (m[0] + m[1] + m[2], m[3] + m[4] + m[5], m[6] + m[7] + m[8])
+        let adds = [sums.0 / max(1e-4, w.0), sums.1 / max(1e-4, w.1), sums.2 / max(1e-4, w.2)].allSatisfy { $0 > 0.6 && $0 < 1.6 }
+        let pure = m[0] > m[3] && m[0] > m[6] && m[4] > m[1] && m[4] > m[7] && m[8] > m[2] && m[8] > m[5]
+        let inverse = (adds && pure ? Self.inverse(m) : nil)
+            ?? [1 / max(1e-4, w.0), 0, 0, 0, 1 / max(1e-4, w.1), 0, 0, 0, 1 / max(1e-4, w.2)]
+        return Calibration(corners: corners, inverse: inverse, black: black, clipped: clipped)
+    }
+
+    // MARK: Without the flash
+
+    // The best screen-like rectangle (containing the point, if there is one), else a box there.
+    private func findRectangle(_ point: CGPoint, frame: [Float], pixels: CVPixelBuffer) {
+        let gw = Self.gw, gh = Self.gh
+        let luma = (0..<(gw * gh)).map { k in
+            0.2126 * Double(frame[k * 3]) + 0.7152 * Double(frame[k * 3 + 1]) + 0.0722 * Double(frame[k * 3 + 2])
+        }
+        let anywhere = point.x < 0
+        let request = VNDetectRectanglesRequest()
+        request.minimumAspectRatio = 0.2
+        request.maximumAspectRatio = 1
+        request.minimumSize = 0.08
+        request.quadratureTolerance = 35
+        request.minimumConfidence = 0.4
+        request.maximumObservations = 10
+        try? VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up).perform([request])
+        // Vision counts up from the bottom; the picture counts down from the top.
+        let found = (request.results ?? []).map { rect in
+            [rect.topLeft, rect.topRight, rect.bottomRight, rect.bottomLeft].map { CGPoint(x: $0.x, y: 1 - $0.y) }
+        }
+        var winner: [CGPoint]?
+        var best = 0.0
+        for corners in found where anywhere || Self.contains(corners, point) {
+            if let rating = Self.rate(corners, luma: luma, need: anywhere ? 1.3 : 1.1), rating > best {
+                best = rating
+                winner = corners
+            }
+        }
+        if let winner {
+            lock(winner)
+        } else if !anywhere {
+            lock([CGPoint(x: point.x - 0.2, y: point.y - 0.08), CGPoint(x: point.x + 0.2, y: point.y - 0.08),
+                  CGPoint(x: point.x + 0.2, y: point.y + 0.08), CGPoint(x: point.x - 0.2, y: point.y + 0.08)])
+        } else {
+            readMiddle = true
+            DispatchQueue.main.async {
+                self.looking = false
+                self.lost = true
+            }
+        }
+    }
+
+    // How much these corners look like a glowing screen (brighter than the ring around them); nil if not.
+    private static func rate(_ corners: [CGPoint], luma: [Double], need: Double) -> Double? {
+        guard convex(corners) else { return nil }
+        let area = Double(abs(shoelace(corners)))
+        guard area >= 0.01, area <= 0.6 else { return nil }
+        let inside = Set(cellsInside(corners, gw: gw, gh: gh))
+        guard inside.count >= 4 else { return nil }
+        let outer = bounds(corners).insetBy(dx: -bounds(corners).width / 3, dy: -bounds(corners).height / 3)
+        let ring = (0..<(gw * gh)).filter { k in
+            !inside.contains(k) && outer.contains(CGPoint(x: (Double(k % gw) + 0.5) / Double(gw), y: (Double(k / gw) + 0.5) / Double(gh)))
+        }
+        guard !ring.isEmpty else { return nil }
+        func mean(_ cells: [Int]) -> Double { cells.reduce(0) { $0 + luma[$1] } / Double(cells.count) }
+        let contrast = (mean(Array(inside)) + 0.01) / (mean(ring) + 0.01)
+        return contrast >= need ? contrast * pow(area, 0.25) : nil
+    }
+
+    // MARK: Moving the iPhone
+
+    @MainActor private var reference: CMAttitude?
+    @MainActor private var shifted = false
+    @MainActor private var stillFor = 0.0
+
+    // Turned more than a couple of degrees since the TV was found: find it again once it's still.
+    @MainActor
+    private func watchMotion() {
+        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
+        motion.deviceMotionUpdateInterval = 0.1
+        motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
+            guard let self, let data else { return }
+            MainActor.assumeIsolated {
+                guard let reference = self.reference, !self.looking else { return }
+                let now = data.attitude.copy() as! CMAttitude
+                now.multiply(byInverseOf: reference)
+                let turned = 2 * acos(min(1, abs(now.quaternion.w))) * 180 / .pi
+                let rate = data.rotationRate
+                if turned > 2.5 { self.shifted = true; self.hint = "Moved. Finding the TV again when it's still" }
+                guard self.shifted else { return }
+                if abs(rate.x) + abs(rate.y) + abs(rate.z) > 0.08 {
+                    self.stillFor = 0
+                } else {
+                    self.stillFor += 0.1
+                    if self.stillFor >= 1 {
+                        self.shifted = false
+                        self.stillFor = 0
+                        self.findAgain()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Each frame
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         CVPixelBufferLockBaseAddress(pixels, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixels) else { return }
-        let width = Double(CVPixelBufferGetWidth(pixels)), height = Double(CVPixelBufferGetHeight(pixels))
+        let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
         let row = CVPixelBufferGetBytesPerRow(pixels)
         let bytes = base.assumingMemoryBound(to: UInt8.self)
 
-        if frameNote != CGSize(width: width, height: height) {
-            let size = CGSize(width: width, height: height)
+        let size = CGSize(width: width, height: height)
+        if frameNote != size {
             frameNote = size
             DispatchQueue.main.async { self.frameSize = size }
         }
-
-        // You tapped the TV: find the screen around that point.
-        if let point = pickPoint {
-            if pickWait > 0 { pickWait -= 1; return }
-            pickPoint = nil
-            picked(point, bytes: bytes, row: row, width: width, height: height, pixels: pixels)
+        if recording {
+            frames.append(grid(bytes, row: row, width: width, height: height))
             return
         }
-
-        // Still looking for the TV: the lights stay as they are meanwhile.
-        if quad == nil && !gaveUp {
-            look(bytes, row: row, width: width, height: height, pixels: pixels)
+        if let point = wantRectangle {
+            if rectangleWait > 0 { rectangleWait -= 1; return }
+            wantRectangle = nil
+            findRectangle(point, frame: grid(bytes, row: row, width: width, height: height), pixels: pixels)
             return
         }
-        // Just zoomed in: sharpen the outline on the closer picture.
-        if refineIn > 0, let rough = quad {
-            refineIn -= 1
-            if refineIn == 0, let better = snap(rough, pixels: pixels) {
-                quad = better
-                DispatchQueue.main.async { self.screen = better }
-            }
-        }
-        let corners = quad ?? Self.middle
+        guard quad != nil || readMiddle else { return }
+        read(bytes, row: row, width: Double(width), height: Double(height))
+    }
 
-        // Read a 32 x 18 grid over the TV's screen, in linear light (as the screen gives it out). Each
-        // point is placed between the four corners, kept a little in from the edges to miss the frame.
-        let c = corners.map { (x: Double($0.x), y: Double($0.y)) }
+    // Reads a 32 x 18 grid over the screen and turns it into colours for the lights.
+    private func read(_ bytes: UnsafeMutablePointer<UInt8>, row: Int, width: Double, height: Double) {
+        let c = (quad ?? Self.middle).map { (x: Double($0.x), y: Double($0.y)) }
         let tl = c[0], tr = c[1], br = c[2], bl = c[3]
         samples.removeAll(keepingCapacity: true)
         for j in 0..<Self.rows {
             let down = 0.05 + 0.9 * (Double(j) + 0.5) / Double(Self.rows)
             for i in 0..<Self.columns {
+                // Between the four corners, kept a little in from the edges to miss the frame.
                 let across = 0.04 + 0.92 * (Double(i) + 0.5) / Double(Self.columns)
                 let topX = tl.x + (tr.x - tl.x) * across, topY = tl.y + (tr.y - tl.y) * across
                 let lowX = bl.x + (br.x - bl.x) * across, lowY = bl.y + (br.y - bl.y) * across
@@ -242,12 +564,19 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
                 let px = Int(max(0, min(width - 1, x * width)))
                 let py = Int(max(0, min(height - 1, y * height)))
                 let p = bytes + py * row + px * 4
-                let red = Self.linear(p[2]), green = Self.linear(p[1]), blue = Self.linear(p[0])
+                var red = Self.table[Int(p[2])], green = Self.table[Int(p[1])], blue = Self.table[Int(p[0])]
+                if let fix = correction {
+                    let m = fix.inverse, k = fix.black
+                    // The colour the TV is showing, from what the camera saw.
+                    let r0 = red - k.0, g0 = green - k.1, b0 = blue - k.2
+                    red = max(0, min(1, m[0] * r0 + m[1] * g0 + m[2] * b0))
+                    green = max(0, min(1, m[3] * r0 + m[4] * g0 + m[5] * b0))
+                    blue = max(0, min(1, m[6] * r0 + m[7] * g0 + m[8] * b0))
+                }
                 let (h, s, v) = Self.hsv(red, green, blue)
                 samples.append(Sample(r: red, g: green, b: blue, h: h, s: s, v: v, i: i, j: j))
             }
         }
-        guard !samples.isEmpty else { return }
 
         // Parts of the screen.
         let rows = Self.rows, columns = Self.columns
@@ -259,8 +588,7 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         targets[.right] = Self.mix(samples.filter { $0.i >= columns * 3 / 4 })
 
         // The main colours: the strongest hues in the picture, each with how much of the screen it covers.
-        let groups = Self.mainColours(samples)
-        let slotted = placeInSlots(groups)
+        let slotted = placeInSlots(Self.mainColours(samples))
         let whole = targets[.whole]!
         for (slot, follow) in [Follow.main1, .main2, .main3].enumerated() {
             if let group = slotted[slot] {
@@ -274,7 +602,7 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         var scene: [Follow: TVColor] = [:]
         for (follow, target) in targets {
             var state = smooth[follow] ?? Smooth()
-            state.add(target, rate: 0.3)
+            state.add(target, rate: 0.35)
             smooth[follow] = state
             scene[follow] = state.reading(intensity: intensity)
         }
@@ -285,7 +613,7 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         shareSmooth[3] += (paleShare - shareSmooth[3]) * 0.25
         shareSmooth[4] += (darkShare - shareSmooth[4]) * 0.25
 
-        guard Date().timeIntervalSince(lastSent) >= 1.0 / 12 else { return }
+        guard Date().timeIntervalSince(lastSent) >= 1.0 / 15 else { return }
         lastSent = Date()
         var shown: [Share] = []
         for slot in 0..<3 {
@@ -312,355 +640,48 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         }
     }
 
-    // MARK: Finding the TV
-    //
-    // For about 1.5 seconds (after the camera's exposure settles) the picture is cut into 36 x 48 cells
-    // and two things are added up for each: how much its brightness changes from frame to frame, and
-    // how bright it is. A playing TV changes and glows; the room hardly changes (the lights are held
-    // still meanwhile). Change that hits the whole picture at once is the camera adjusting or the
-    // iPhone moving: it's taken off, and if the iPhone kept moving, it asks you to hold it still.
-    //
-    // Then every candidate is rated: the patch of cells that stood out (its four extreme corners),
-    // and each rectangle Apple's detection finds in the picture. A candidate only counts if it's
-    // clearly brighter than the area right around it (a screen glows; a wall lit by the lamps doesn't
-    // stand out like that), between 1% and 60% of the picture, and (when something is playing) moving
-    // more than its surroundings. The best one is the TV. Then the camera zooms in on it, as far as it
-    // can while keeping the whole TV in view, and the outline is sharpened on the closer picture.
-    //
-    // If it picks wrong, tap the TV: the screen around that point is found from a single frame.
-
-    private static let gridW = 36, gridH = 48
-    private static let warmup = 12, watch = 45
-    private static let middle = [CGPoint(x: 0.1, y: 0.3), CGPoint(x: 0.9, y: 0.3),
-                                 CGPoint(x: 0.9, y: 0.6), CGPoint(x: 0.1, y: 0.6)]
-
-    private var quad: [CGPoint]?
-    private var gaveUp = false
-    private var tries = 0
-    private var findFrames = 0
-    private var shaky = 0
-    private var lastLuma: [Double] = []
-    private var motion: [Double] = []
-    private var glow: [Double] = []
-    private var frameNote = CGSize.zero
-    private var zoomFactor: CGFloat = 1
-    private var refineIn = 0
-    private var pickPoint: CGPoint?
-    private var pickWait = 0
-
-    private func resetFinding() {
-        quad = nil
-        gaveUp = false
-        findFrames = 0
-        shaky = 0
-        lastLuma = []
-        motion = []
-        glow = []
-        refineIn = 0
-        pickPoint = nil
-    }
-
-    // The brightness (0-1) of each cell of one frame.
-    private func lumaGrid(_ bytes: UnsafeMutablePointer<UInt8>, row: Int, width: Double, height: Double) -> [Double] {
-        let gw = Self.gridW, gh = Self.gridH
-        var luma = [Double](repeating: 0, count: gw * gh)
-        for j in 0..<gh {
-            for i in 0..<gw {
-                var sum = 0.0
-                for (dx, dy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
-                    let px = min(Int(width) - 1, Int((Double(i) + dx) / Double(gw) * width))
-                    let py = min(Int(height) - 1, Int((Double(j) + dy) / Double(gh) * height))
-                    let p = bytes + py * row + px * 4
-                    sum += 0.0722 * Double(p[0]) + 0.7152 * Double(p[1]) + 0.2126 * Double(p[2])
-                }
-                luma[j * gw + i] = sum / 4 / 255
-            }
-        }
-        return luma
-    }
-
-    private func look(_ bytes: UnsafeMutablePointer<UInt8>, row: Int, width: Double, height: Double, pixels: CVPixelBuffer) {
-        let gw = Self.gridW, gh = Self.gridH
-        let luma = lumaGrid(bytes, row: row, width: width, height: height)
-        findFrames += 1
-        defer { lastLuma = luma }
-        guard findFrames > Self.warmup else { return }
-        if motion.isEmpty {
-            motion = [Double](repeating: 0, count: gw * gh)
-            glow = motion
-        }
-        if lastLuma.count == luma.count {
-            let changes = luma.indices.map { abs(luma[$0] - lastLuma[$0]) }
-            let shared = changes.sorted()[changes.count / 2]
-            if shared > 0.02 { shaky += 1 }
-            for k in luma.indices { motion[k] += max(0, changes[k] - shared) }
-        }
-        for k in luma.indices { glow[k] += luma[k] }
-        guard findFrames >= Self.warmup + Self.watch else { return }
-
-        let wobbly = shaky > Self.watch / 4
-        if !wobbly, let found = decide(pixels: pixels, width: width, height: height) {
-            lock(found)
-            return
-        }
-        tries += 1
-        let tip = wobbly ? "Hold the iPhone still" : "Make sure the TV is playing something"
-        if tries >= 3 {
-            gaveUp = true
-            DispatchQueue.main.async {
-                self.screen = nil
-                self.looking = false
-                self.lost = true
-                self.hint = tip
-            }
-        } else {
-            let keep = tries
-            resetFinding()
-            tries = keep
-            DispatchQueue.main.async { self.hint = tip }
-        }
-    }
-
-    // The TV's corners from what was watched, or nil if nothing looks like a screen.
-    private func decide(pixels: CVPixelBuffer, width: Double, height: Double) -> [CGPoint]? {
-        let gw = Self.gridW, gh = Self.gridH
-        let frames = Double(Self.watch)
-        let moves = motion.map { $0 / frames }
-        let lights = glow.map { $0 / frames }
-        let topMove = moves.max() ?? 0, topLight = lights.max() ?? 0
-        guard topLight > 0.02 else { return nil }
-        let playing = topMove > 0.004
-        let score = moves.indices.map { k in
-            playing ? 0.6 * moves[k] / topMove + 0.4 * lights[k] / topLight : lights[k] / topLight
-        }
-        var on = score.map { $0 >= (playing ? 0.35 : 0.6) }
-
-        func cell(_ grid: [Bool], _ i: Int, _ j: Int) -> Bool {
-            i >= 0 && j >= 0 && i < gw && j < gh && grid[j * gw + i]
-        }
-        func spread(_ grid: [Bool], all: Bool) -> [Bool] {
-            var out = grid
-            for j in 0..<gh {
-                for i in 0..<gw {
-                    var hits = 0
-                    for dj in -1...1 { for di in -1...1 where cell(grid, i + di, j + dj) { hits += 1 } }
-                    out[j * gw + i] = all ? hits == 9 : hits > 0
-                }
-            }
-            return out
-        }
-        on = spread(spread(on, all: false), all: true)
-
-        var candidates: [[CGPoint]] = []
-        let best = Self.biggestPatch(on, gw: gw, gh: gh)
-        if best.count >= 6, let rough = Self.corners(of: best, gw: gw, gh: gh, width: width, height: height) {
-            // The patch has to fill its own outline fairly well, like a screen does.
-            let inside = Self.cellsInside(rough, gw: gw, gh: gh).count
-            if inside > 0 && Double(best.count) / Double(inside) >= 0.55 { candidates.append(rough) }
-        }
-        candidates += rectangles(pixels: pixels)
-
-        var winner: [CGPoint]?
-        var top = 0.0
-        for corners in candidates {
-            if let rating = Self.rate(corners, lights: lights, moves: playing ? moves : nil, gw: gw, gh: gh), rating > top {
-                top = rating
-                winner = corners
-            }
-        }
-        return winner
-    }
-
-    // You tapped the TV: a rectangle around that point that glows, or the bright patch it's in.
-    private func picked(_ point: CGPoint, bytes: UnsafeMutablePointer<UInt8>, row: Int, width: Double, height: Double,
-                        pixels: CVPixelBuffer) {
-        let gw = Self.gridW, gh = Self.gridH
-        let luma = lumaGrid(bytes, row: row, width: width, height: height)
-        var winner: [CGPoint]?
-        var top = 0.0
-        for corners in rectangles(pixels: pixels) where Self.contains(corners, point) {
-            if let rating = Self.rate(corners, lights: luma, moves: nil, gw: gw, gh: gh, need: 1.15), rating > top {
-                top = rating
-                winner = corners
-            }
-        }
-        if winner == nil {
-            // The bright patch the point is in.
-            let si = min(gw - 1, max(0, Int(Double(point.x) * Double(gw))))
-            let sj = min(gh - 1, max(0, Int(Double(point.y) * Double(gh))))
-            let floor = max(0.04, luma[sj * gw + si] * 0.5)
-            let bright = luma.map { $0 >= floor }
-            let patch = Self.patch(from: sj * gw + si, in: bright, gw: gw, gh: gh)
-            if patch.count >= 4, Double(patch.count) <= 0.7 * Double(gw * gh) {
-                winner = Self.corners(of: patch, gw: gw, gh: gh, width: width, height: height)
-            }
-        }
-        // Nothing clear: a box around where you tapped.
-        let found = winner ?? [CGPoint(x: point.x - 0.2, y: point.y - 0.08), CGPoint(x: point.x + 0.2, y: point.y - 0.08),
-                               CGPoint(x: point.x + 0.2, y: point.y + 0.08), CGPoint(x: point.x - 0.2, y: point.y + 0.08)]
-        lock(found)
-    }
-
-    // Uses these corners, zooms in on them and meters on them.
-    private func lock(_ found: [CGPoint]) {
-        var corners = found
-        let box = Self.bounds(found)
-        let reach = max(0.5 - box.minX, box.maxX - 0.5, 0.5 - box.minY, box.maxY - 0.5)
-        let keepInView = 0.46 / max(0.05, Double(reach))      // the whole TV stays in the picture
-        let fill = 0.8 / max(0.05, Double(box.width))         // the TV about 80% across
-        let z = max(1, min(keepInView, fill))
-        let before = zoomFactor
-        if z > 1.15, let applied = setZoom(before * CGFloat(z)) {
-            let step = Double(applied / before)
-            corners = found.map { CGPoint(x: 0.5 + (Double($0.x) - 0.5) * step, y: 0.5 + (Double($0.y) - 0.5) * step) }
-            refineIn = 8
-        }
-        quad = corners
-        let centre = CGPoint(x: corners.map(\.x).reduce(0, +) / 4, y: corners.map(\.y).reduce(0, +) / 4)
-        meter(at: CGPoint(x: 0.5 + (centre.x - 0.5) / zoomFactor, y: 0.5 + (centre.y - 0.5) / zoomFactor))
-        DispatchQueue.main.async {
-            self.screen = corners
-            self.looking = false
-            self.lost = false
-            self.hint = nil
-        }
-    }
-
-    // Sets the camera's zoom (1 = none, at most 4) and says what it became.
-    @discardableResult
-    private func setZoom(_ factor: CGFloat) -> CGFloat? {
-        guard let camera, (try? camera.lockForConfiguration()) != nil else { return nil }
-        let z = max(1, min(min(4, camera.activeFormat.videoMaxZoomFactor), factor))
-        camera.videoZoomFactor = z
-        camera.unlockForConfiguration()
-        zoomFactor = z
-        return z
-    }
-
-    // Every rectangle Apple's detection sees in the picture, as corners down from the top.
-    private func rectangles(pixels: CVPixelBuffer) -> [[CGPoint]] {
-        let request = VNDetectRectanglesRequest()
-        request.minimumAspectRatio = 0.2
-        request.maximumAspectRatio = 1
-        request.minimumSize = 0.08
-        request.quadratureTolerance = 35
-        request.minimumConfidence = 0.4
-        request.maximumObservations = 10
-        guard (try? VNImageRequestHandler(cvPixelBuffer: pixels, orientation: .up).perform([request])) != nil,
-              let found = request.results else { return [] }
-        // Vision counts up from the bottom; the picture counts down from the top.
-        return found.map { rect in
-            [rect.topLeft, rect.topRight, rect.bottomRight, rect.bottomLeft].map { CGPoint(x: $0.x, y: 1 - $0.y) }
-        }
-    }
-
-    // A rectangle over the same place as these rough corners, if Apple's detection finds one.
-    private func snap(_ rough: [CGPoint], pixels: CVPixelBuffer) -> [CGPoint]? {
-        let target = Self.bounds(rough)
-        var best: [CGPoint]?
-        var bestOverlap = 0.6
-        for corners in rectangles(pixels: pixels) {
-            let box = Self.bounds(corners)
-            let shared = box.intersection(target)
-            guard !shared.isNull else { continue }
-            let union = box.union(target)
-            let overlap = Double(shared.width * shared.height) / Double(max(0.0001, union.width * union.height))
-            if overlap > bestOverlap {
-                bestOverlap = overlap
-                best = corners
-            }
-        }
-        return best
-    }
-
-    // How much these corners look like a glowing screen; nil if not at all.
-    private static func rate(_ corners: [CGPoint], lights: [Double], moves: [Double]?, gw: Int, gh: Int,
-                             need: Double = 1.3) -> Double? {
-        guard convex(corners) else { return nil }
-        let area = Double(abs(shoelace(corners)))
-        guard area >= 0.01, area <= 0.6 else { return nil }
-        let inside = Set(cellsInside(corners, gw: gw, gh: gh))
-        guard inside.count >= 4 else { return nil }
-        // The ring around it: its box grown by a third on each side, minus itself.
-        let box = bounds(corners).insetBy(dx: -bounds(corners).width / 3, dy: -bounds(corners).height / 3)
-        var ring: [Int] = []
-        for j in 0..<gh {
-            for i in 0..<gw {
-                let k = j * gw + i
-                let p = CGPoint(x: (Double(i) + 0.5) / Double(gw), y: (Double(j) + 0.5) / Double(gh))
-                if box.contains(p) && !inside.contains(k) { ring.append(k) }
-            }
-        }
-        if ring.isEmpty { ring = (0..<(gw * gh)).filter { !inside.contains($0) } }
-        guard !ring.isEmpty else { return nil }
-        func mean(_ values: [Double], _ cells: [Int]) -> Double { cells.reduce(0) { $0 + values[$1] } / Double(cells.count) }
-        let inCells = Array(inside)
-        let contrast = (mean(lights, inCells) + 0.01) / (mean(lights, ring) + 0.01)
-        guard contrast >= need else { return nil }
-        var rating = contrast * pow(area, 0.25)
-        if let moves {
-            let stir = (mean(moves, inCells) + 0.001) / (mean(moves, ring) + 0.001)
-            guard stir >= 1.2 else { return nil }
-            rating *= min(6, stir)
-        }
-        return rating
-    }
-
     // MARK: Shapes on the grid
 
     private static func biggestPatch(_ on: [Bool], gw: Int, gh: Int) -> [Int] {
         var seen = [Bool](repeating: false, count: gw * gh)
         var best: [Int] = []
         for start in on.indices where on[start] && !seen[start] {
-            let found = patch(from: start, in: on, gw: gw, gh: gh)
-            for k in found { seen[k] = true }
+            var found: [Int] = []
+            var stack = [start]
+            seen[start] = true
+            while let k = stack.popLast() {
+                found.append(k)
+                let i = k % gw, j = k / gw
+                for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let ni = i + di, nj = j + dj
+                    guard ni >= 0, nj >= 0, ni < gw, nj < gh else { continue }
+                    let n = nj * gw + ni
+                    if on[n] && !seen[n] { seen[n] = true; stack.append(n) }
+                }
+            }
             if found.count > best.count { best = found }
         }
         return best
     }
 
-    // The cells joined to this one (side by side) that are on.
-    private static func patch(from start: Int, in on: [Bool], gw: Int, gh: Int) -> [Int] {
-        guard on[start] else { return [] }
-        var seen = Set([start])
-        var stack = [start]
-        var out: [Int] = []
-        while let k = stack.popLast() {
-            out.append(k)
-            let i = k % gw, j = k / gw
-            for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let ni = i + di, nj = j + dj
-                guard ni >= 0, nj >= 0, ni < gw, nj < gh else { continue }
-                let n = nj * gw + ni
-                if on[n] && !seen.contains(n) { seen.insert(n); stack.append(n) }
-            }
-        }
-        return out
-    }
-
-    // A patch's four corners: the cells furthest towards each corner (measured in pixels).
-    private static func corners(of cells: [Int], gw: Int, gh: Int, width: Double, height: Double) -> [CGPoint]? {
-        let cw = width / Double(gw), ch = height / Double(gh)
+    // A patch's four corners: the cells furthest towards each corner (the picture is 3:4).
+    private static func corners(of cells: [Int], gw: Int, gh: Int) -> [CGPoint]? {
+        let cw = 3.0 / Double(gw), ch = 4.0 / Double(gh)
         let points = cells.map { (x: Double($0 % gw) * cw + cw / 2, y: Double($0 / gw) * ch + ch / 2) }
         guard let tl = points.min(by: { $0.x + $0.y < $1.x + $1.y }),
               let br = points.max(by: { $0.x + $0.y < $1.x + $1.y }),
               let tr = points.max(by: { $0.x - $0.y < $1.x - $1.y }),
               let bl = points.min(by: { $0.x - $0.y < $1.x - $1.y }) else { return nil }
-        return [CGPoint(x: (tl.x - cw / 2) / width, y: (tl.y - ch / 2) / height),
-                CGPoint(x: (tr.x + cw / 2) / width, y: (tr.y - ch / 2) / height),
-                CGPoint(x: (br.x + cw / 2) / width, y: (br.y + ch / 2) / height),
-                CGPoint(x: (bl.x - cw / 2) / width, y: (bl.y + ch / 2) / height)]
+        return [CGPoint(x: (tl.x - cw / 2) / 3, y: (tl.y - ch / 2) / 4),
+                CGPoint(x: (tr.x + cw / 2) / 3, y: (tr.y - ch / 2) / 4),
+                CGPoint(x: (br.x + cw / 2) / 3, y: (br.y + ch / 2) / 4),
+                CGPoint(x: (bl.x - cw / 2) / 3, y: (bl.y + ch / 2) / 4)]
     }
 
     private static func cellsInside(_ corners: [CGPoint], gw: Int, gh: Int) -> [Int] {
-        var out: [Int] = []
-        for j in 0..<gh {
-            for i in 0..<gw {
-                let p = CGPoint(x: (Double(i) + 0.5) / Double(gw), y: (Double(j) + 0.5) / Double(gh))
-                if contains(corners, p) { out.append(j * gw + i) }
-            }
+        (0..<(gw * gh)).filter { k in
+            contains(corners, CGPoint(x: (Double(k % gw) + 0.5) / Double(gw), y: (Double(k / gw) + 0.5) / Double(gh)))
         }
-        return out
     }
 
     // Whether a point is inside four corners (going round in order).
@@ -702,15 +723,14 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
                       height: (ys.max() ?? 0) - (ys.min() ?? 0))
     }
 
-    // Sets the exposure by this point of the picture (the TV's middle, as the unzoomed camera sees
-    // it), so the screen is neither burnt out nor too dark wherever it sits.
-    private func meter(at point: CGPoint) {
-        guard let camera, camera.isExposurePointOfInterestSupported,
-              (try? camera.lockForConfiguration()) != nil else { return }
-        // The sensor's own coordinates are turned a quarter from the upright picture.
-        camera.exposurePointOfInterest = CGPoint(x: max(0, min(1, point.y)), y: max(0, min(1, 1 - point.x)))
-        if camera.isExposureModeSupported(.continuousAutoExposure) { camera.exposureMode = .continuousAutoExposure }
-        camera.unlockForConfiguration()
+    private static func inverse(_ m: [Double]) -> [Double]? {
+        let a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], i = m[8]
+        let c00 = e * i - f * h, c01 = -(d * i - f * g), c02 = d * h - e * g
+        let det = a * c00 + b * c01 + c * c02
+        guard abs(det) > 1e-9 else { return nil }
+        let c10 = -(b * i - c * h), c11 = a * i - c * g, c12 = -(a * h - b * g)
+        let c20 = b * f - c * e, c21 = -(a * f - c * d), c22 = a * e - b * d
+        return [c00, c10, c20, c01, c11, c21, c02, c12, c22].map { $0 / det }
     }
 
     // MARK: Reading the picture
@@ -793,8 +813,7 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     }
 
     static func name(of hue: Double) -> String {
-        let d = hue * 360
-        switch d {
+        switch hue * 360 {
         case ..<15: return "Red"
         case ..<40: return "Orange"
         case ..<68: return "Yellow"
@@ -813,7 +832,7 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         let c = Double(i) / 255
         return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
     }
-    private static func linear(_ byte: UInt8) -> Double { table[Int(byte)] }
+    private static let linearF: [Float] = table.map { Float($0) }
 
     static func hsv(_ r: Double, _ g: Double, _ b: Double) -> (Double, Double, Double) {
         let high = max(r, g, b), low = min(r, g, b), d = high - low

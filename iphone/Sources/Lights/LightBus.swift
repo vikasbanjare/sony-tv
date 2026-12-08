@@ -8,8 +8,6 @@ import Network
 //   Yeelight / Mi (Yeelight-made) lamps: JSON lines over TCP port 55443, after "LAN Control" is
 //                 turned on in the Yeelight app. Live colour uses the lamp's "music mode": it connects
 //                 back to the iPhone and then takes commands without its once-a-second limit.
-//   Mi Home lights without LAN Control: Xiaomi's own encrypted local control, UDP port 54321, with
-//                 each light's key from your Xiaomi account. See MiioLink.
 // Which part of the TV picture a light follows while syncing.
 enum Follow: String, Codable, CaseIterable, Identifiable {
     case main1, main2, main3, whole, top, bottom, left, right
@@ -29,13 +27,11 @@ enum Follow: String, Codable, CaseIterable, Identifiable {
 }
 
 struct Light: Identifiable, Hashable, Codable {
-    enum Kind: String, Codable { case wiz, yeelight, mi }
+    enum Kind: String, Codable { case wiz, yeelight }
     let kind: Kind
     let ip: String
     var name: String
     var on = true
-    var token: String? = nil   // Mi Home lights: the key from the Xiaomi account
-    var deviceID: UInt32? = nil // Mi Home lights: the ID the key tool lists next to the key
     var follows: Follow? = nil  // nil: automatic (1st light the main colour, 2nd the next, ...)
     var id: String { kind.rawValue + "@" + ip }
 
@@ -43,10 +39,8 @@ struct Light: Identifiable, Hashable, Codable {
         switch kind {
         case .wiz: return "Philips WiZ"
         case .yeelight: return "Mi / Yeelight"
-        case .mi: return "Mi Home"
         }
     }
-    var needsKey: Bool { kind == .mi && (token ?? "").isEmpty }
 }
 
 @MainActor
@@ -57,12 +51,14 @@ final class LightBus: ObservableObject {
 
     private let wiz = WizSocket()
     private var yeelights: [String: YeelightLink] = [:]
-    private var mis: [String: MiioLink] = [:]
     private var lastLive = Date.distantPast
 
     init() {
+        // Lights saved before (Mi Home lights, no longer supported, are left out).
         if let data = UserDefaults.standard.data(forKey: "lights"),
-           let saved = try? JSONDecoder().decode([Light].self, from: data) {
+           let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
+           let kept = try? JSONSerialization.data(withJSONObject: list.filter { ($0["kind"] as? String) != "mi" }),
+           let saved = try? JSONDecoder().decode([Light].self, from: kept) {
             lights = saved
         }
     }
@@ -80,9 +76,7 @@ final class LightBus: ObservableObject {
         }
         async let wizFound = wiz.discover(hosts)
         async let yeeFound = YeelightLink.discover(hosts)
-        async let miFound = MiioLink.discover(hosts)
-        let (wizzes, yees, xiaomis) = await (wizFound, yeeFound, miFound)
-        let newMi = xiaomis.filter { !yees.contains($0.key) && wizzes[$0.key] == nil }
+        let (wizzes, yees) = await (wizFound, yeeFound)
         var all = lights
         for (ip, mac) in wizzes where !all.contains(where: { $0.kind == .wiz && $0.ip == ip }) {
             all.append(Light(kind: .wiz, ip: ip, name: "WiZ light " + String(mac.suffix(4)).uppercased()))
@@ -90,18 +84,10 @@ final class LightBus: ObservableObject {
         for ip in yees where !all.contains(where: { $0.kind == .yeelight && $0.ip == ip }) {
             all.append(Light(kind: .yeelight, ip: ip, name: "Mi light " + (ip.split(separator: ".").last.map(String.init) ?? "")))
         }
-        for (ip, did) in newMi {
-            if let index = all.firstIndex(where: { $0.kind == .mi && $0.ip == ip }) {
-                all[index].deviceID = did
-            } else if !all.contains(where: { $0.ip == ip }) {
-                all.append(Light(kind: .mi, ip: ip, name: "Mi Home light " + (ip.split(separator: ".").last.map(String.init) ?? ""),
-                                 deviceID: did))
-            }
-        }
         lights = all.sorted { $0.name < $1.name }
         save()
         scanning = false
-        let found = wizzes.count + yees.count + newMi.count
+        let found = wizzes.count + yees.count
         message = found == 0
             ? "No lights answered. Check they're on this Wi-Fi, and (WiZ) that local communication is allowed in the WiZ app."
             : "Found \(found) light\(found == 1 ? "" : "s")."
@@ -123,44 +109,7 @@ final class LightBus: ObservableObject {
         switch light.kind {
         case .wiz: wiz.send(#"{"method":"setPilot","params":{"state":\#(on)}}"#, to: light.ip)
         case .yeelight: yeelight(light.ip).command("set_power", [on ? "on" : "off", "smooth", 300])
-        case .mi: mi(light)?.power(on)
         }
-    }
-
-    // Saves a Mi Home light's key after checking the light answers with it. Returns a problem, or nil.
-    func setKey(_ light: Light, _ key: String) async -> String? {
-        let clean = key.lowercased().filter { !$0.isWhitespace }
-        guard clean.count == 32, let link = MiioLink(ip: light.ip, token: clean) else {
-            return MiError.badKey.errorDescription
-        }
-        do {
-            try await link.test()
-        } catch {
-            return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        }
-        mis[light.ip] = link
-        if let index = lights.firstIndex(where: { $0.id == light.id }) {
-            lights[index].token = clean
-            save()
-        }
-        return nil
-    }
-
-    // Adds a Mi Home light by its address (from the key tool or Mi Home's device info) and key.
-    func addMi(ip: String, key: String, name: String) async -> String? {
-        let address = ip.trimmingCharacters(in: .whitespaces)
-        guard address.split(separator: ".").count == 4 else { return "Type the light's IP address, like 192.168.1.23." }
-        var light = lights.first(where: { $0.ip == address && $0.kind == .mi })
-            ?? Light(kind: .mi, ip: address, name: name.isEmpty ? "Mi Home light" : name)
-        let added = !lights.contains(where: { $0.id == light.id })
-        if added { lights.append(light) }
-        if let problem = await setKey(light, key) {
-            if added { lights.removeAll { $0.id == light.id } }
-            return problem
-        }
-        light.name = name.isEmpty ? light.name : name
-        rename(light, light.name)
-        return nil
     }
 
     // Flashes a light three times, to see which one it is.
@@ -185,7 +134,7 @@ final class LightBus: ObservableObject {
     // What a light follows; automatic gives the lights that are on the main, 2nd and 3rd colours in turn.
     func follow(of light: Light) -> Follow {
         if let follow = light.follows { return follow }
-        let order = lights.filter { $0.on && !$0.needsKey }.firstIndex(where: { $0.id == light.id }) ?? 0
+        let order = lights.filter(\.on).firstIndex(where: { $0.id == light.id }) ?? 0
         return [Follow.main1, .main2, .main3][order % 3]
     }
 
@@ -195,7 +144,8 @@ final class LightBus: ObservableObject {
         lastLive = Date()
         for light in lights where light.on {
             guard let reading = scene[follow(of: light)] ?? scene[.whole] else { continue }
-            send(light, r: reading.r, g: reading.g, b: reading.b, brightness: reading.brightness, live: true, white: reading.white)
+            send(light, r: reading.r, g: reading.g, b: reading.b, brightness: reading.brightness, live: true, white: reading.white,
+                 temp: 2700)
         }
     }
 
@@ -241,8 +191,6 @@ final class LightBus: ObservableObject {
         case .yeelight:
             let rgb = max(1, (red << 16) | (green << 8) | blue)
             yeelight(light.ip).command("set_scene", white ? ["ct", temp, max(1, dim)] : ["color", rgb, max(1, dim)], live: live)
-        case .mi:
-            mi(light)?.color(red: red, green: green, blue: blue, brightness: dim, live: live)
         }
     }
 
@@ -254,14 +202,6 @@ final class LightBus: ObservableObject {
 
     func stopLive() {
         for link in yeelights.values { link.stopMusic() }
-    }
-
-    private func mi(_ light: Light) -> MiioLink? {
-        guard let token = light.token, !token.isEmpty else { return nil }
-        if let link = mis[light.ip], link.tokenHex == token { return link }
-        guard let link = MiioLink(ip: light.ip, token: token) else { return nil }
-        mis[light.ip] = link
-        return link
     }
 
     private func yeelight(_ ip: String) -> YeelightLink {

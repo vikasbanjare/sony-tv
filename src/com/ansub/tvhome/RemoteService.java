@@ -8,8 +8,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.view.View;
+import android.view.WindowManager;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -21,6 +27,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 // Lets the iPhone remote (iphone/) open apps on the TV. The TV's own Simple IP control only sends
 // remote buttons, so the home screen listens on the home network for one-line requests:
@@ -29,6 +37,9 @@ import java.util.Map;
 //   icon <package>  → the app's own TV banner (its logo) as one line of base64 PNG, or "-"
 //   appicon <package> → the app's square icon, full bleed (no mask), 192×192, base64 PNG, or "-"
 //   ping            → "pong"
+//   flash           → answers "ok" (or "no"), then fills the screen for about 2.3 s with black, white,
+//                     black, white, red, green, blue (330 ms each) over whatever is playing, so the
+//                     iPhone's camera can see exactly where the screen is and how it shows each colour.
 // It only opens apps that are on the TV, and only the way their own icon would.
 public final class RemoteService extends Service {
     static final int PORT = 8642;
@@ -124,6 +135,8 @@ public final class RemoteService extends Service {
                 } else if (line.startsWith("icon ")) {
                     String png = icon(line.substring(5).trim());
                     reply = (png == null ? "-" : png) + "\n";
+                } else if (line.equals("flash")) {
+                    reply = flash() ? "ok\n" : "no\n";
                 } else if (line.startsWith("open ")) {
                     reply = open(line.substring(5).trim()) ? "ok\n" : "no\n";
                 } else {
@@ -133,6 +146,50 @@ public final class RemoteService extends Service {
                 out.flush();
             }
         } catch (Exception ignored) {}
+    }
+
+    private static final int[] FLASH = { Color.BLACK, Color.WHITE, Color.BLACK, Color.WHITE, Color.RED, Color.GREEN, Color.BLUE };
+    private static final int STEP_MS = 330;
+    private volatile boolean flashing;
+
+    // Shows the calibration colours in a full-screen overlay (install.sh allows overlays), then removes it.
+    private boolean flash() {
+        if (flashing) return true;
+        flashing = true;
+        final boolean[] shown = { false };
+        final CountDownLatch added = new CountDownLatch(1);
+        final Handler main = new Handler(Looper.getMainLooper());
+        main.post(() -> {
+            final WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            final View v = new View(this);
+            v.setBackgroundColor(FLASH[0]);
+            int type = Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, type,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                            | WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                    PixelFormat.OPAQUE);
+            try {
+                wm.addView(v, lp);
+                shown[0] = true;
+            } catch (Exception e) {
+                flashing = false;
+                added.countDown();
+                return;
+            }
+            added.countDown();
+            for (int i = 1; i <= FLASH.length; i++) {
+                final int step = i;
+                main.postDelayed(() -> {
+                    if (step < FLASH.length) { v.setBackgroundColor(FLASH[step]); return; }
+                    try { wm.removeView(v); } catch (Exception ignored) {}
+                    flashing = false;
+                }, (long) STEP_MS * i);
+            }
+        });
+        try { added.await(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+        return shown[0];
     }
 
     // Every app with a TV (or normal) launcher icon: package → name.

@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-// The remote: graphite (or porcelain) page, flat cards with hairline edges, thin icons, big thin
-// numerals and one warm orange for what's live.
-//   Top to bottom: title, status, Lights and Power; the volume card with its rotary dial; your apps;
-//   the touch pad with OK in the middle and the playback bar at its foot; Back, Home, Mute and More.
+// The remote, in the look of Theme.swift: soft grey page (black in dark mode), pale cards, the volume
+// on a grainy blue gradient in dotted digits over a tick ruler, glass for OK and playback.
+//   Top to bottom: title, status, Lights and Power; your apps; the volume card; the touch pad with OK
+//   in the middle and the playback bar at its foot; Back, Home, Mute and More.
 @MainActor
 struct RemoteView: View {
     @EnvironmentObject private var tv: Bravia
@@ -26,8 +26,8 @@ struct RemoteView: View {
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
                 }
-                VolumeCard(volume: tv.volume, muted: tv.muted, step: { tv.stepVolume($0) })
                 appsRow
+                VolumeCard(volume: tv.volume, muted: tv.muted, step: { tv.stepVolume($0) }, mute: { tv.press(.mute) })
                 Clickpad { tv.press($0) }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .bottom) { playbackPill.padding(.bottom, 16) }
@@ -79,33 +79,33 @@ struct RemoteView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Caption("Living room")
-                Text("Sony BRAVIA")
-                    .font(.system(size: 30, weight: .semibold))
-                    .tracking(-0.6)
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Caption(greeting)
+                Text("Living room")
+                    .font(.system(size: 34, weight: .regular))
+                    .tracking(-1.4)
                     .foregroundStyle(Theme.ink(scheme))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                Button { showSetup = true } label: {
+                    Tag(text: statusText, lit: tv.state == .on)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(Pressable())
             }
             Spacer(minLength: 6)
-            Button { showSetup = true } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(dotColor).frame(width: 6, height: 6)
-                    Text(statusText)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.soft(scheme))
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-                .frame(height: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(Pressable())
-            CircleButton(symbol: "lightbulb", size: 44) { showLights = true }
+            CircleButton(symbol: "lightbulb", size: 48) { showLights = true }
                 .accessibilityLabel("Lights")
-            CircleButton(symbol: "power", size: 44, active: tv.state == .on) { tv.power() }
+            CircleButton(symbol: "power", size: 48, lit: tv.state == .on) { tv.power() }
+        }
+    }
+
+    private var greeting: String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<12: return "Good morning"
+        case 12..<17: return "Good afternoon"
+        default: return "Good evening"
         }
     }
 
@@ -116,15 +116,6 @@ struct RemoteView: View {
         case .connecting: return "Connecting"
         case .needsSetup: return "Set up"
         case .failed: return "Offline"
-        }
-    }
-
-    private var dotColor: Color {
-        switch tv.state {
-        case .on: return Theme.live
-        case .standby: return .orange
-        case .connecting: return .yellow
-        case .needsSetup, .failed: return .red
         }
     }
 
@@ -183,7 +174,7 @@ struct RemoteView: View {
             RepeatButton(symbol: "forward.fill", width: 58, height: 48) { tv.press(.forward) }
         }
         .padding(5)
-        .raised(29)
+        .glass(29)
     }
 
     // Back, Home, Mute, and More (Input, the TV's Options menu, typing, settings).
@@ -206,52 +197,58 @@ struct RemoteView: View {
                     .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(Theme.ink(scheme))
                     .frame(width: 58, height: 58)
-                    .card(29)
+                    .modifier(CircleFace(lit: false))
             }
             .frame(maxWidth: .infinity)
         }
     }
 }
 
-// The volume card: VOLUME, the level in big thin numerals, − and + (hold to keep going), and a
-// rotary dial. Drag on the dial: up or right turns it up, down or left turns it down.
+// The volume card: a soft blue gradient with the level in dotted digits (tap it to mute) and a tick ruler
+// under it (drag sideways), with − and + (hold to keep going) either side.
 @MainActor
 struct VolumeCard: View {
     let volume: Int?
     let muted: Bool
     let step: (Int) -> Void
-
-    @Environment(\.colorScheme) private var scheme
+    let mute: () -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                Caption(muted ? "Muted" : "Volume")
-                Text(volume.map { String($0) } ?? "--")
-                    .font(.system(size: 64, weight: .thin).monospacedDigit())
-                    .tracking(-2)
-                    .foregroundStyle(Theme.ink(scheme).opacity(muted ? 0.4 : 1))
-                    .contentTransition(.numericText())
-                    .animation(.easeOut(duration: 0.15), value: volume)
-                    .padding(.top, 6)
-                    .padding(.bottom, 8)
-                HStack(spacing: 8) {
-                    RepeatButton(symbol: "minus", width: 36, height: 36, circle: true) { step(-1) }
-                    RepeatButton(symbol: "plus", width: 36, height: 36, circle: true) { step(1) }
-                }
+        VStack(spacing: 0) {
+            Text(muted ? "Muted" : "Volume")
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.9))
+            Button {
+                haptic()
+                mute()
+            } label: {
+                DotDigits(text: volume.map { String($0) } ?? "--", pitch: 8)
+                    .opacity(muted ? 0.45 : 1)
+                    .frame(height: 62)
+                    .padding(.top, 14)
             }
-            Spacer(minLength: 0)
-            Knob(value: volume.map { Double($0) / 100 }, steps: 100, dimmed: muted, step: step)
+            .buttonStyle(Pressable())
+            .accessibilityLabel("Volume \(volume ?? 0). Tap to mute")
+            Text(muted ? "Tap to unmute" : "Tap to mute")
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.8))
+                .padding(.top, 8)
+            HStack(spacing: 6) {
+                RepeatButton(symbol: "minus", width: 34, height: 34, circle: true) { step(-1) }
+                Ruler(value: volume.map { Double($0) / 100 }, steps: 100, step: step)
+                RepeatButton(symbol: "plus", width: 34, height: 34, circle: true) { step(1) }
+            }
+            .padding(.top, 12)
         }
-        .padding(.leading, 22)
-        .padding(.trailing, 10)
-        .padding(.vertical, 10)
-        .card()
+        .padding(.horizontal, 14)
+        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity)
+        .background(Aura(palette: .mist))
     }
 }
 
-// The touch pad: a plain card with a fine grid of dots; the dots under your finger glow orange and
-// fade when you let go.
+// The touch pad: a pale card with a fine grid of dots; the dots under your finger light up in a soft
+// soft glow and fade when you let go.
 //   Swipe: the first move goes as soon as the finger starts moving (so short flicks always count), in
 //   the direction it started; then one more step for every 48 points along that same direction, so a
 //   long swipe goes further and can come back. Locking the direction stops a thumb's natural curve on
@@ -275,6 +272,8 @@ struct Clickpad: View {
     private enum Lock { case sideways, upDown }
     private let step: CGFloat = 48
     private let spacing: CGFloat = 18
+    // Lime under the finger in the dark, a soft blue on the pale card.
+    private var glow: Color { scheme == .dark ? Theme.lime : Color(hex: 0x5C79B8) }
 
     private var dotColour: Color { Theme.ink(scheme).opacity(scheme == .dark ? 0.2 : 0.16) }
 
@@ -293,8 +292,8 @@ struct Clickpad: View {
                         // A soft warm light under the finger.
                         if let focus, strength > 0 {
                             context.fill(Path(ellipseIn: CGRect(x: focus.x - 110, y: focus.y - 110, width: 220, height: 220)),
-                                         with: .radialGradient(Gradient(colors: [Theme.accent.opacity(0.26 * strength),
-                                                                                 Theme.accent.opacity(0)]),
+                                         with: .radialGradient(Gradient(colors: [glow.opacity(0.3 * strength),
+                                                                                 glow.opacity(0)]),
                                                                center: focus, startRadius: 0, endRadius: 110))
                         }
                         for row in 0..<rows {
@@ -306,7 +305,7 @@ struct Clickpad: View {
                                     let k = max(0, 1 - hypot(p.x - focus.x, p.y - focus.y) / 90) * strength
                                     if k > 0 {
                                         radius = 1 + 1.4 * k
-                                        colour = Theme.accent.opacity(0.35 + 0.65 * k)
+                                        colour = glow.opacity(0.35 + 0.65 * k)
                                     }
                                 }
                                 context.fill(Path(ellipseIn: CGRect(x: p.x - radius, y: p.y - radius, width: radius * 2, height: radius * 2)),
@@ -317,11 +316,10 @@ struct Clickpad: View {
                 }
                 // OK, in the middle.
                 Text("OK")
-                    .font(.system(size: 12, weight: .medium))
-                    .tracking(1.4)
-                    .foregroundStyle(Theme.soft(scheme))
-                    .frame(width: 84, height: 84)
-                    .raised(42)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.ink(scheme))
+                    .frame(width: 88, height: 88)
+                    .glass(44)
                     .position(x: size.width / 2, y: size.height * 0.44)
                     .allowsHitTesting(false)
             }
@@ -429,7 +427,7 @@ struct Clickpad: View {
 }
 
 // A thin icon that presses once on touch, then keeps pressing while held (volume, seeking).
-// "circle" puts it in a small white circle (the volume card's − and +).
+// "circle" puts it in a small glass circle (the volume card's − and +, white on the gradient).
 @MainActor
 struct RepeatButton: View {
     let symbol: String
@@ -445,12 +443,12 @@ struct RepeatButton: View {
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: circle ? 14 : 16, weight: circle ? .regular : .medium))
-            .foregroundStyle(Theme.ink(scheme))
+            .foregroundStyle(circle ? Color.white : Theme.ink(scheme))
             .frame(width: width, height: height)
             .background {
                 if circle {
-                    Circle().fill(Theme.raised(scheme))
-                        .overlay(Circle().strokeBorder(Theme.hairline(scheme), lineWidth: 0.5))
+                    Circle().fill(.white.opacity(0.2))
+                        .overlay(Circle().strokeBorder(.white.opacity(0.45), lineWidth: 0.8))
                 }
             }
             .contentShape(Rectangle())
@@ -482,14 +480,13 @@ struct RepeatButton: View {
     }
 }
 
-// A thin line icon in a white circle, as in the references. "lit" fills it lime (Mute on); "active"
-// colours the icon green (power while the TV is on).
+// A thin line icon in a round button: pale and lifted in light mode, black with a rainbow rim in dark
+// mode. "lit" fills it lime (power while the TV is on, Mute on).
 @MainActor
 struct CircleButton: View {
     let symbol: String
     var size: CGFloat = 54
     var lit = false
-    var active = false
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -500,12 +497,30 @@ struct CircleButton: View {
             action()
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: size * 0.36, weight: .regular))
-                .foregroundStyle(lit ? Color.white : (active ? Theme.accent : Theme.ink(scheme)))
+                .font(.system(size: size * 0.34, weight: .regular))
+                .foregroundStyle(lit ? Color(hex: 0x1D1D1F) : Theme.ink(scheme))
                 .frame(width: size, height: size)
-                .card(size / 2, fill: lit ? Theme.accent : nil)
+                .modifier(CircleFace(lit: lit))
         }
         .buttonStyle(Pressable())
+    }
+}
+
+struct CircleFace: ViewModifier {
+    var lit: Bool
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content
+            .background(Circle().fill(lit ? Theme.lime : (scheme == .dark ? Color(hex: 0x0E0E0E) : Color(hex: 0xF7F7F7)))
+                .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.07), radius: 10, y: 5))
+            .overlay {
+                if scheme == .dark && !lit {
+                    Circle().strokeBorder(Theme.rim, lineWidth: 1.2).opacity(0.55)
+                } else {
+                    Circle().strokeBorder(.white.opacity(lit ? 0.3 : 0.9), lineWidth: 1)
+                }
+            }
     }
 }
 

@@ -73,9 +73,9 @@ struct SetupView: View {
         case .on:
             Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
         case .standby:
-            Label("Connected. The TV is in standby.", systemImage: "moon.fill").foregroundStyle(.orange)
+            Label("Connected. The TV is in standby.", systemImage: "moon.fill").foregroundStyle(.secondary)
         case .failed(let text):
-            Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+            Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.secondary)
         case .connecting:
             Label("Connecting…", systemImage: "antenna.radiowaves.left.and.right")
         case .needsSetup:
