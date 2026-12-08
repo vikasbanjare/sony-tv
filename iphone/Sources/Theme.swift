@@ -1,8 +1,7 @@
 import SwiftUI
 
-// The look, after the references: a soft grey page (black in dark mode) with pale cards, big
-// grainy gradient cards ("Aura") carrying the numbers in dotted digits, fine tick rulers, frosted glass
-// for floating controls, and one lime highlight for what's on. Light ink, thin type.
+// The look: pale dotted pages, soft grey cards with a white inner glow, feathered colour tiles, Apple
+// glass for what floats, and green for what's on. Thin type.
 enum Theme {
     static let lime = Color(hex: 0xE4F24A)
     static let neon = lime
@@ -19,35 +18,6 @@ enum Theme {
     static let rim = AngularGradient(colors: [Color(hex: 0xFFB3D1), Color(hex: 0xFFE59A), Color(hex: 0xA8F0B8),
                                               Color(hex: 0x9AD8FF), Color(hex: 0xD2B3FF), Color(hex: 0xFFB3D1)],
                                      center: .center)
-}
-
-// The page: dark (or pale) with a few big, soft colour glows drifting slowly behind everything, so
-// Apple's glass on top has light to bend.
-struct Backdrop: View {
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 15)) { time in
-            let t = time.date.timeIntervalSinceReferenceDate
-            GeometryReader { geo in
-                let w = geo.size.width, h = geo.size.height
-                ZStack {
-                    Theme.page(scheme)
-                    blob(0x6F8FFF, size: w * 1.1).position(x: w * (0.2 + 0.08 * sin(t / 7)), y: h * (0.18 + 0.04 * cos(t / 9)))
-                    blob(0xB46CF0, size: w * 0.9).position(x: w * (0.85 + 0.06 * cos(t / 8)), y: h * (0.5 + 0.05 * sin(t / 6)))
-                    blob(0x4FD1B0, size: w * 0.8).position(x: w * (0.3 + 0.07 * sin(t / 10)), y: h * (0.88 + 0.03 * cos(t / 7)))
-                }
-            }
-        }
-        .ignoresSafeArea()
-    }
-
-    private func blob(_ hex: UInt32, size: CGFloat) -> some View {
-        Circle()
-            .fill(Color(hex: hex).opacity(scheme == .dark ? 0.32 : 0.28))
-            .frame(width: size, height: size)
-            .blur(radius: size * 0.28)
-    }
 }
 
 // A card of Apple glass (iOS 26); on older iOS a pale card, charcoal in dark mode.
@@ -101,106 +71,6 @@ struct Frost: ViewModifier {
 extension View {
     func card(_ radius: CGFloat = Theme.radius, fill: Color? = nil) -> some View { modifier(Card(radius: radius, fill: fill)) }
     func glass(_ radius: CGFloat) -> some View { modifier(Frost(radius: radius)) }
-}
-
-// The big gradient cards: a soft mesh of colour that drifts slowly, a fine grain over it, a bright rim.
-struct Aura: View {
-    enum Palette { case mist, blossom, meadow, dusk, custom(Color) }
-    var palette: Palette
-    var radius: CGFloat = 38
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        TimelineView(.animation(minimumInterval: 1.0 / 20)) { time in
-            let t = time.date.timeIntervalSinceReferenceDate
-            let dx = Float(sin(t / 3.1)) * 0.08, dy = Float(cos(t / 3.7)) * 0.08
-            MeshGradient(width: 3, height: 3, points: [
-                [0, 0], [0.5, 0], [1, 0],
-                [0, 0.5], [0.5 + dx, 0.55 + dy], [1, 0.5],
-                [0, 1], [0.5, 1], [1, 1],
-            ], colors: colors)
-        }
-        .overlay(Grain().blendMode(.overlay).opacity(0.5))
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.5), .white.opacity(0.05)],
-                                                   startPoint: .top, endPoint: .bottom), lineWidth: 1))
-        .shadow(color: (colors[4]).opacity(0.3), radius: 22, y: 12)
-    }
-
-    private var colors: [Color] {
-        switch palette {
-        case .mist: return [0xCBD5E1, 0xD6D3E6, 0xC4CFE3, 0xA9BCDD, 0x6F8FC9, 0x9DB0DE, 0x5C79B8, 0x4A68A8, 0x7489C4].map { Color(hex: $0) }
-        case .blossom: return [0xF6C9D3, 0xF4B6C6, 0xF3C3CF, 0xF5A2BB, 0xFF4F8B, 0xF88FB0, 0xF6B1C3, 0xF77EA4, 0xF5BCCB].map { Color(hex: $0) }
-        case .meadow: return [0xF0B98C, 0xEBC184, 0xE8B48A, 0xB9CC6E, 0x7CC35A, 0xA9C96A, 0x2F9A3A, 0x1F8A2C, 0x3AA246].map { Color(hex: $0) }
-        case .dusk: return [0xC9A57D, 0xD78AA0, 0xC49AB0, 0x9A7CC0, 0x3C4F8F, 0x7D6FB0, 0x0D1530, 0x03050C, 0x0D1530].map { Color(hex: $0) }
-        case .custom(let c):
-            // A light's live colour: pale at the top, full in the middle, deep at the foot.
-            return [c.opacity(0.35), c.opacity(0.45), c.opacity(0.35), c.opacity(0.75), c, c.opacity(0.8),
-                    c.opacity(0.9), c.opacity(0.95), c.opacity(0.9)].map { $0 }
-        }
-    }
-}
-
-// Fine film grain, drawn once.
-struct Grain: View {
-    var body: some View {
-        Canvas { context, size in
-            var seed: UInt64 = 0x9E3779B97F4A7C15
-            func next() -> Double {
-                seed = seed &* 6364136223846793005 &+ 1442695040888963407
-                return Double(seed >> 33) / Double(1 << 31)
-            }
-            let count = Int(size.width * size.height / 14)
-            for _ in 0..<count {
-                let x = next() * size.width, y = next() * size.height
-                context.fill(Path(CGRect(x: x, y: y, width: 1, height: 1)),
-                             with: .color(next() > 0.5 ? .white.opacity(0.5) : .black.opacity(0.35)))
-            }
-        }
-        .drawingGroup()
-        .allowsHitTesting(false)
-    }
-}
-
-// Numbers drawn in dots, 5 x 7 a digit, like the references.
-struct DotDigits: View {
-    let text: String
-    var pitch: CGFloat = 8
-    var color: Color = .white
-
-    private static let glyphs: [Character: [String]] = [
-        "0": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-        "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
-        "2": ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
-        "3": ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
-        "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
-        "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
-        "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
-        "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
-        "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
-        "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
-        "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
-        "%": ["11001", "11010", "00010", "00100", "01000", "01011", "10011"],
-    ]
-
-    var body: some View {
-        let chars = Array(text)
-        Canvas { context, _ in
-            for (n, ch) in chars.enumerated() {
-                guard let rows = Self.glyphs[ch] else { continue }
-                let left = CGFloat(n) * 6 * pitch
-                for (j, row) in rows.enumerated() {
-                    for (i, bit) in row.enumerated() where bit == "1" {
-                        let r = pitch * 0.32
-                        let c = CGPoint(x: left + (CGFloat(i) + 0.5) * pitch, y: (CGFloat(j) + 0.5) * pitch)
-                        context.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)), with: .color(color))
-                    }
-                }
-            }
-        }
-        .frame(width: max(pitch, CGFloat(chars.count) * 6 * pitch - pitch), height: 7 * pitch)
-        .accessibilityLabel(text)
-    }
 }
 
 // A fine tick ruler: the level is the one tall tick. Drag sideways to change it, a step every 8 points.
@@ -267,7 +137,7 @@ struct Caption: View {
     }
 }
 
-// A small lime tag ("On"), grey when off.
+// A small green tag ("On"), grey when off.
 struct Tag: View {
     let text: String
     var lit = true
@@ -275,10 +145,10 @@ struct Tag: View {
     var body: some View {
         Text(text)
             .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(lit ? Color(hex: 0x1D1D1F) : Theme.soft(scheme))
+            .foregroundStyle(lit ? Color.white : Theme.soft(scheme))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(Capsule().fill(lit ? Theme.lime : Theme.raised(scheme)))
+            .background(Capsule().fill(lit ? Theme.green : Theme.raised(scheme)))
     }
 }
 
@@ -311,5 +181,122 @@ struct Chip: View {
 extension Color {
     init(hex: UInt32) {
         self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+// MARK: Soft look: pale dotted pages, soft grey cards with a white inner glow, feathered colour tiles.
+
+extension Theme {
+    static let green = Color(hex: 0x43B257)
+    static let pink = Color(hex: 0xEF5A92)
+    static func softFill(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0x1E1F20) : Color(hex: 0xE8EAEA) }
+    static func softText(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0xEDEDED) : Color(hex: 0x2A2A2C) }
+    static func softGrey(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0x7C7E80) : Color(hex: 0xA3A5A6) }
+}
+
+// A pale page with a fine dot grid (near black in dark mode).
+struct DotPage: View {
+    var pitch: CGFloat = 24
+    var base: UInt32 = 0xE3E5E5
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let dot = scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(pitch < 12 ? 0.05 : 0.07)
+        let r: CGFloat = pitch < 12 ? 0.7 : 0.9
+        Canvas { context, size in
+            var dots = Path()
+            var y = pitch / 2
+            while y < size.height {
+                var x = pitch / 2
+                while x < size.width {
+                    dots.addEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                    x += pitch
+                }
+                y += pitch
+            }
+            context.fill(dots, with: .color(dot))
+        }
+        .background(scheme == .dark ? Color(hex: 0x0E0F10) : Color(hex: base))
+        .ignoresSafeArea()
+    }
+}
+
+// Soft grey fill, a white glow just inside the edge, a bright top line and a faint shadow.
+struct Soft: ViewModifier {
+    var radius: CGFloat
+    var fill: AnyShapeStyle?
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let light = scheme != .dark
+        content
+            .background(shape.fill(fill ?? AnyShapeStyle(Theme.softFill(scheme))))
+            .overlay(shape.strokeBorder(.white.opacity(light ? 0.85 : 0.05), lineWidth: 8).blur(radius: 8).clipShape(shape))
+            .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(light ? 1 : 0.12), .clear],
+                                                       startPoint: .top, endPoint: .center), lineWidth: 1))
+            .shadow(color: .black.opacity(light ? 0.045 : 0.35), radius: 13, y: 10)
+    }
+}
+
+extension View {
+    func soft(_ radius: CGFloat) -> some View { modifier(Soft(radius: radius, fill: nil)) }
+    func soft<S: ShapeStyle>(_ radius: CGFloat, fill: S) -> some View { modifier(Soft(radius: radius, fill: AnyShapeStyle(fill))) }
+}
+
+// A colour tile that fades from a deep centre to a pale edge, feathered by a white inner glow.
+struct Feather: View {
+    let centre: Color
+    let edge: Color
+    var radius: CGFloat = 40
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        shape
+            .fill(RadialGradient(colors: [centre, edge], center: UnitPoint(x: 0.4, y: 0.62), startRadius: 0, endRadius: 140))
+            .overlay(shape.strokeBorder(.white.opacity(0.9), lineWidth: 12).blur(radius: 10).clipShape(shape))
+            .overlay(shape.strokeBorder(Color(hex: 0xFFF4C4).opacity(0.7), lineWidth: 3).blur(radius: 2)
+                .mask { LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center) }.clipShape(shape))
+            .shadow(color: centre.opacity(0.22), radius: 18, y: 10)
+    }
+}
+
+// A round soft button.
+struct SoftCircle: View {
+    let symbol: String
+    var size: CGFloat = 58
+    var tint: Color?
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button {
+            haptic()
+            action()
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: size * 0.3))
+                .foregroundStyle(tint ?? Theme.softText(scheme))
+                .frame(width: size, height: size)
+                .soft(size / 2, fill: scheme == .dark ? Theme.softFill(scheme) : Color(hex: 0xECECEC))
+        }
+        .buttonStyle(Pressable())
+    }
+}
+
+// The pastel wash behind the remote's lower half: lavender, rose, butter, then green.
+struct Wash: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        LinearGradient(stops: [
+            .init(color: Color(hex: 0xD9C7EE).opacity(0), location: 0),
+            .init(color: Color(hex: 0xD9C7EE), location: 0.14),
+            .init(color: Color(hex: 0xE9C9C4), location: 0.36),
+            .init(color: Color(hex: 0xE6DCA6), location: 0.56),
+            .init(color: Color(hex: 0x8FCF8A), location: 0.8),
+            .init(color: Color(hex: 0x4FAE5C), location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+        .opacity(scheme == .dark ? 0.75 : 1)
+        .ignoresSafeArea()
     }
 }

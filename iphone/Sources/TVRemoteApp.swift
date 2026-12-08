@@ -4,13 +4,13 @@ import SwiftUI
 struct TVRemoteApp: App {
     @StateObject private var tv = Bravia()
     // "system", "light" or "dark", chosen in Remote Settings.
-    @AppStorage("appearance") private var appearance = "system"
+    @AppStorage("appearance") private var appearance = "light"
 
     var body: some Scene {
         WindowGroup {
             RemoteView()
                 .environmentObject(tv)
-                .tint(Theme.neon)
+                .tint(Theme.green)
                 .preferredColorScheme(appearance == "light" ? .light : appearance == "dark" ? .dark : nil)
         }
     }
