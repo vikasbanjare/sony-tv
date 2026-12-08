@@ -424,52 +424,63 @@ struct MiKeyView: View {
     }
 }
 
-// Full screen while the lights follow the TV: the camera's view with a box to fit the TV in, a zoom
-// slider, the colour being sent, and Stop.
+// Full screen while the lights follow the TV: the camera's view, the TV's outline once it's found
+// (no box to line up: put the iPhone anywhere the TV is in view), the colours, and Stop.
 @MainActor
 struct SyncView: View {
     @ObservedObject var bus: LightBus
     @StateObject private var sampler = ColorSampler()
     @Environment(\.dismiss) private var dismiss
     @State private var intensity = 0.6
-    @State private var zoom = 1.0
-
-    // Where the TV should be: a wide box across the middle of the screen.
-    private let box = CGRect(x: 0.06, y: 0.26, width: 0.88, height: 0.3)
+    @State private var pulse = false
 
     var body: some View {
         GeometryReader { geo in
+            let outline = outlinePath(in: geo.size)
             ZStack {
                 Color.black
                 CameraPreview(session: sampler.session)
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .opacity(0.8)
-                // Darken everything outside the box, so it's clear what's being read.
+                    .opacity(0.85)
+                // Darken everything but the TV, so it's clear what's being read.
                 Rectangle()
-                    .fill(.black.opacity(0.55))
+                    .fill(.black.opacity(sampler.looking ? 0.25 : 0.55))
                     .mask {
                         Rectangle()
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .frame(width: box.width * geo.size.width, height: box.height * geo.size.height)
-                                    .position(x: box.midX * geo.size.width, y: box.midY * geo.size.height)
-                                    .blendMode(.destinationOut)
-                            }
+                            .overlay { outline.fill(.black).blendMode(.destinationOut) }
                             .compositingGroup()
                     }
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(.white, lineWidth: 2)
-                    .frame(width: box.width * geo.size.width, height: box.height * geo.size.height)
-                    .position(x: box.midX * geo.size.width, y: box.midY * geo.size.height)
+                    .animation(.easeOut(duration: 0.4), value: sampler.looking)
+                outline
+                    .stroke(sampler.lost ? Color.white.opacity(0.7) : Theme.accent,
+                            style: StrokeStyle(lineWidth: 2.5, lineJoin: .round, dash: sampler.lost ? [8, 6] : []))
+                    .shadow(color: Theme.accent.opacity(sampler.lost ? 0 : 0.8), radius: 10)
+                    .opacity(sampler.looking ? 0 : 1)
+                    .animation(.easeOut(duration: 0.4), value: sampler.screen)
 
                 VStack(spacing: 12) {
-                    Text("Fit the TV screen inside the box")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .frame(height: 38)
-                        .card(19)
-                        .padding(.top, 62)
+                    HStack(spacing: 8) {
+                        if sampler.looking {
+                            Circle().fill(Theme.accent).frame(width: 7, height: 7)
+                                .opacity(pulse ? 0.25 : 1)
+                                .animation(.easeInOut(duration: 0.6).repeatForever(), value: pulse)
+                                .onAppear { pulse = true }
+                        }
+                        Text(status)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(height: 38)
+                    .card(19)
+                    .padding(.top, 62)
+                    if sampler.looking || sampler.lost {
+                        Text(sampler.lost ? "Play something on the TV, keep the iPhone still, then tap Find TV."
+                                          : "Keep the iPhone still, with the TV playing.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .multilineTextAlignment(.center)
+                    }
                     Spacer()
                     ColourShares(shares: sampler.shares)
                     lightChips
@@ -496,15 +507,11 @@ struct SyncView: View {
                 .padding(.horizontal, 18)
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .onAppear {
-                sampler.viewSize = geo.size   // the whole screen: the preview and the box share it
-                sampler.box = box
-            }
         }
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
         .onChange(of: intensity) { _, value in sampler.intensity = value }
-        .onChange(of: zoom) { _, value in sampler.zoom(value) }
+        .onChange(of: sampler.screen) { _, found in if found != nil { haptic(.medium) } }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             sampler.intensity = intensity
@@ -547,12 +554,36 @@ struct SyncView: View {
         }
     }
 
-    // Zoom and colour strength, each a thin line with a round handle.
+    private var status: String {
+        if sampler.looking { return "Finding your TV…" }
+        return sampler.lost ? "Couldn't find the TV" : "Following your TV"
+    }
+
+    // The TV's outline on the screen: the corners found in the camera picture, placed where the
+    // preview (which fills the screen and crops the rest) shows them. The middle of the picture if the
+    // TV wasn't found.
+    private func outlinePath(in size: CGSize) -> Path {
+        let corners = sampler.screen ?? [CGPoint(x: 0.1, y: 0.3), CGPoint(x: 0.9, y: 0.3),
+                                         CGPoint(x: 0.9, y: 0.6), CGPoint(x: 0.1, y: 0.6)]
+        let fw = max(1, sampler.frameSize.width), fh = max(1, sampler.frameSize.height)
+        let scale = max(size.width / fw, size.height / fh)
+        let ox = (fw * scale - size.width) / 2, oy = (fh * scale - size.height) / 2
+        var path = Path()
+        for (n, p) in corners.enumerated() {
+            let point = CGPoint(x: p.x * fw * scale - ox, y: p.y * fh * scale - oy)
+            if n == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    // Colour strength, a thin line with a round handle.
     private var controls: some View {
-        VStack(spacing: 14) {
-            LineSlider(title: "Zoom", value: $zoom, range: 1...5, text: String(format: "%.1f×", zoom))
+        VStack(alignment: .leading, spacing: 16) {
             LineSlider(title: "Colour strength", value: $intensity, range: 0...1,
                        text: "\(Int((intensity * 100).rounded()))%")
+            Chip(title: sampler.looking ? "Finding TV…" : "Find TV again", selected: true) { sampler.findAgain() }
+                .disabled(sampler.looking)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 18)
