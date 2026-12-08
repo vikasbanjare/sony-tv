@@ -442,6 +442,11 @@ struct SyncView: View {
                 CameraPreview(session: sampler.session)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .opacity(0.85)
+                    // Tap the TV to show where it is.
+                    .onTapGesture(coordinateSpace: .local) { location in
+                        haptic()
+                        sampler.pick(at: framePoint(location, in: geo.size))
+                    }
                 // Darken everything but the TV, so it's clear what's being read.
                 Rectangle()
                     .fill(.black.opacity(sampler.looking ? 0.25 : 0.55))
@@ -451,12 +456,14 @@ struct SyncView: View {
                             .compositingGroup()
                     }
                     .animation(.easeOut(duration: 0.4), value: sampler.looking)
+                    .allowsHitTesting(false)
                 outline
                     .stroke(sampler.lost ? Color.white.opacity(0.7) : Theme.accent,
                             style: StrokeStyle(lineWidth: 2.5, lineJoin: .round, dash: sampler.lost ? [8, 6] : []))
                     .shadow(color: Theme.accent.opacity(sampler.lost ? 0 : 0.8), radius: 10)
                     .opacity(sampler.looking ? 0 : 1)
                     .animation(.easeOut(duration: 0.4), value: sampler.screen)
+                    .allowsHitTesting(false)
 
                 VStack(spacing: 12) {
                     HStack(spacing: 8) {
@@ -474,14 +481,14 @@ struct SyncView: View {
                     .frame(height: 38)
                     .card(19)
                     .padding(.top, 62)
-                    if sampler.looking || sampler.lost {
-                        Text(sampler.lost ? "Play something on the TV, keep the iPhone still, then tap Find TV."
-                                          : "Keep the iPhone still, with the TV playing.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.white.opacity(0.75))
-                            .multilineTextAlignment(.center)
-                    }
+                    Text(tip)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .shadow(color: .black.opacity(0.6), radius: 3)
+                        .multilineTextAlignment(.center)
+                        .allowsHitTesting(false)
                     Spacer()
+                        .allowsHitTesting(false)
                     ColourShares(shares: sampler.shares)
                     lightChips
                     if sampler.denied {
@@ -552,6 +559,20 @@ struct SyncView: View {
                 }
             }
         }
+    }
+
+    private var tip: String {
+        if let hint = sampler.hint { return hint + (sampler.lost ? ". Or tap the TV." : ".") }
+        if sampler.looking { return "Keep the iPhone still, with the TV playing." }
+        return "Wrong place? Tap the TV."
+    }
+
+    // A point on the screen as a point of the camera picture (0-1 across and down).
+    private func framePoint(_ location: CGPoint, in size: CGSize) -> CGPoint {
+        let fw = max(1, sampler.frameSize.width), fh = max(1, sampler.frameSize.height)
+        let scale = max(size.width / fw, size.height / fh)
+        let ox = (fw * scale - size.width) / 2, oy = (fh * scale - size.height) / 2
+        return CGPoint(x: (location.x + ox) / (fw * scale), y: (location.y + oy) / (fh * scale))
     }
 
     private var status: String {
