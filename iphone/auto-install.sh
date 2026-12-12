@@ -58,7 +58,13 @@ if [ -f "$STAMP" ]; then
 fi
 
 echo "$(date): reinstalling."
-cd "$HERE/.." && git pull --ff-only -q || echo "git pull failed, building what's here."
+cd "$HERE/.." || exit 1
+# Your own ignore lines belong in .git/info/exclude (never touched by a pull); move any from .gitignore.
+if ! git diff --quiet -- .gitignore; then
+  git diff -U0 -- .gitignore | grep '^+[^+]' | cut -c2- >> .git/info/exclude
+  git checkout -- .gitignore
+fi
+git pull --ff-only -q || echo "git pull failed, building what's here."
 if bash "$HERE/install.sh" < /dev/null; then
   date +%s > "$STAMP"
   notify "Reinstalled. Good for another 7 days."
