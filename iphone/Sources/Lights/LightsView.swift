@@ -180,21 +180,19 @@ struct LightsView: View {
 
     // "Brightness 80%" with − and + (hold to keep going).
     private var brightnessRow: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(spacing: 6) {
+            HStack {
+                Image(systemName: "sun.max").font(.system(size: 15)).foregroundStyle(Theme.softGrey(scheme))
                 Text("Brightness").font(.system(size: 16)).foregroundStyle(Theme.softText(scheme))
-                Text("\(brightness)%").font(.system(size: 13)).foregroundStyle(Theme.softGrey(scheme)).monospacedDigit()
+                Spacer()
+                Text("\(brightness)%").font(.system(size: 15)).foregroundStyle(Theme.softText(scheme)).monospacedDigit()
+                    .contentTransition(.numericText())
             }
-            Spacer()
-            RepeatButton(symbol: "minus", width: 44, height: 44) { brightness = max(10, brightness - 5) }
-                .soft(22, fill: scheme == .dark ? Theme.softFill(scheme) : Color(hex: 0xECECEC))
-            RepeatButton(symbol: "plus", width: 44, height: 44) { brightness = min(100, brightness + 5) }
-                .soft(22, fill: scheme == .dark ? Theme.softFill(scheme) : Color(hex: 0xECECEC))
+            SoftSlider(value: $brightness, range: 10...100)
         }
-        .padding(.leading, 22)
-        .padding(.trailing, 12)
-        .frame(height: 72)
-        .soft(36)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 14)
+        .soft(32)
     }
 
     // "Colour / Warm white"; + opens the spectrum and the two whites.
@@ -467,7 +465,7 @@ struct SyncView: View {
         .animation(.easeOut(duration: 0.2), value: reading?.r)
     }
 
-    // The glass bar: colour strength on a ruler, and Stop.
+    // The bar: colour strength on a slider, and Stop.
     private var controls: some View {
         VStack(spacing: 12) {
             HStack {
@@ -475,7 +473,7 @@ struct SyncView: View {
                 Spacer()
                 Text("\(strength)%").font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.softText(scheme))
             }
-            Ruler(value: Double(strength) / 100, steps: 100, color: Theme.softText(scheme)) { strength = min(100, max(0, strength + $0 * 2)) }
+            SoftSlider(value: $strength)
             Button {
                 haptic(.medium)
                 dismiss()

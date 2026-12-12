@@ -73,54 +73,60 @@ extension View {
     func glass(_ radius: CGFloat) -> some View { modifier(Frost(radius: radius)) }
 }
 
-// A fine tick ruler: the level is the one tall tick. Drag sideways to change it, a step every 8 points.
+// A soft slider: a pale capsule track, a green fill and a white knob. Tap or drag anywhere on it;
+// a light tick every 10%. Changes as you drag.
 @MainActor
-struct Ruler: View {
-    var value: Double?          // 0-1
-    var steps: Int
-    var color: Color = .white
-    let step: (Int) -> Void
-    @State private var sent: Int?
+struct SoftSlider: View {
+    @Binding var value: Int
+    var range: ClosedRange<Int> = 0...100
+    @Environment(\.colorScheme) private var scheme
+    @State private var dragging = false
 
     var body: some View {
-        let level = min(1, max(0, value ?? 0))
-        Canvas { context, size in
-            let count = 31
-            let on = Int((level * Double(count - 1)).rounded())
-            for i in 0..<count {
-                let x = 4 + (size.width - 8) * CGFloat(i) / CGFloat(count - 1)
-                let edge = 1 - abs(Double(i) / Double(count - 1) - 0.5) * 1.2
-                let tall = i == on
-                let h: CGFloat = tall ? size.height : size.height * 0.42
-                var path = Path()
-                path.move(to: CGPoint(x: x, y: size.height))
-                path.addLine(to: CGPoint(x: x, y: size.height - h))
-                context.stroke(path, with: .color(color.opacity(tall ? 1 : 0.55 * edge)),
-                               style: StrokeStyle(lineWidth: tall ? 2.5 : 1.3, lineCap: .round))
+        GeometryReader { geo in
+            let knob: CGFloat = 30
+            let span = CGFloat(range.upperBound - range.lowerBound)
+            let f = CGFloat(min(max(value, range.lowerBound), range.upperBound) - range.lowerBound) / span
+            let x = knob / 2 + (geo.size.width - knob) * f
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(scheme == .dark ? Color.white.opacity(0.08) : Color(hex: 0x2A2A2C).opacity(0.07))
+                    .frame(height: 10)
+                Capsule()
+                    .fill(LinearGradient(colors: [Color(hex: 0x7DD88A), Theme.green], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: max(10, x + 5), height: 10)
+                    .shadow(color: Theme.green.opacity(0.35), radius: 6, y: 2)
+                Circle()
+                    .fill(Color(hex: 0xFFFEFB))
+                    .frame(width: knob, height: knob)
+                    .overlay(Circle().strokeBorder(.black.opacity(0.05), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                    .scaleEffect(dragging ? 1.12 : 1)
+                    .offset(x: x - knob / 2)
             }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        if !dragging { dragging = true; haptic(.light) }
+                        let p = min(1, max(0, (g.location.x - knob / 2) / max(1, geo.size.width - knob)))
+                        let next = range.lowerBound + Int((p * span).rounded())
+                        guard next != value else { return }
+                        if next / 10 != value / 10 { tick() }
+                        value = next
+                    }
+                    .onEnded { _ in dragging = false }
+            )
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: dragging)
         }
-        .frame(height: 30)
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 2)
-                .onChanged { g in
-                    let target = Int((g.translation.width / 8).rounded(.towardZero))
-                    let delta = target - (sent ?? 0)
-                    if sent == nil { sent = 0 }
-                    guard delta != 0 else { return }
-                    sent = (sent ?? 0) + delta
-                    tick()
-                    step(delta)
-                }
-                .onEnded { _ in sent = nil }
-        )
-        .animation(.easeOut(duration: 0.12), value: level)
+        .frame(height: 34)
         .accessibilityElement()
-        .accessibilityValue("\(Int((level * Double(steps)).rounded()))")
+        .accessibilityValue("\(value)")
         .accessibilityAdjustableAction { direction in
             switch direction {
-            case .increment: step(1)
-            case .decrement: step(-1)
+            case .increment: value = min(range.upperBound, value + 5)
+            case .decrement: value = max(range.lowerBound, value - 5)
             @unknown default: break
             }
         }
@@ -184,44 +190,36 @@ extension Color {
     }
 }
 
-// MARK: Soft look: pale dotted pages, soft grey cards with a white inner glow, feathered colour tiles.
+// MARK: Soft look: warm white pages with faint colour glows, white cards with a soft shadow, feathered colour tiles.
 
 extension Theme {
     static let green = Color(hex: 0x43B257)
     static let pink = Color(hex: 0xEF5A92)
-    static func softFill(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0x1E1F20) : Color(hex: 0xE8EAEA) }
+    static func softFill(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0x1C1D1F) : Color(hex: 0xFFFEFB) }
     static func softText(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0xEDEDED) : Color(hex: 0x2A2A2C) }
     static func softGrey(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0x7C7E80) : Color(hex: 0xA3A5A6) }
 }
 
-// A pale page with a fine dot grid (near black in dark mode).
+// A warm white page with two faint glows (lavender top left, peach top right); near black in dark mode.
 struct DotPage: View {
-    var pitch: CGFloat = 24
-    var base: UInt32 = 0xE3E5E5
+    var pitch: CGFloat = 24     // kept for callers; the page has no dots any more
+    var base: UInt32 = 0xF7F5F1
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let dot = scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(pitch < 12 ? 0.05 : 0.07)
-        let r: CGFloat = pitch < 12 ? 0.7 : 0.9
-        Canvas { context, size in
-            var dots = Path()
-            var y = pitch / 2
-            while y < size.height {
-                var x = pitch / 2
-                while x < size.width {
-                    dots.addEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
-                    x += pitch
-                }
-                y += pitch
-            }
-            context.fill(dots, with: .color(dot))
+        let dark = scheme == .dark
+        ZStack {
+            (dark ? Color(hex: 0x0E0F10) : Color(hex: base))
+            RadialGradient(colors: [Color(hex: 0xDCCFF5).opacity(dark ? 0.14 : 0.55), .clear],
+                           center: UnitPoint(x: 0.05, y: 0.0), startRadius: 0, endRadius: 420)
+            RadialGradient(colors: [Color(hex: 0xFAD9C4).opacity(dark ? 0.10 : 0.5), .clear],
+                           center: UnitPoint(x: 1.0, y: 0.08), startRadius: 0, endRadius: 360)
         }
-        .background(scheme == .dark ? Color(hex: 0x0E0F10) : Color(hex: base))
         .ignoresSafeArea()
     }
 }
 
-// Soft grey fill, a white glow just inside the edge, a bright top line and a faint shadow.
+// A warm white fill, a bright top line, a hairline edge and a soft two-layer shadow.
 struct Soft: ViewModifier {
     var radius: CGFloat
     var fill: AnyShapeStyle?
@@ -235,7 +233,9 @@ struct Soft: ViewModifier {
             .overlay(shape.strokeBorder(.white.opacity(light ? 0.85 : 0.05), lineWidth: 8).blur(radius: 8).clipShape(shape))
             .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(light ? 1 : 0.12), .clear],
                                                        startPoint: .top, endPoint: .center), lineWidth: 1))
-            .shadow(color: .black.opacity(light ? 0.045 : 0.35), radius: 13, y: 10)
+            .overlay(shape.strokeBorder(.black.opacity(light ? 0.035 : 0), lineWidth: 0.5))
+            .shadow(color: .black.opacity(light ? 0.04 : 0.35), radius: 2, y: 1)
+            .shadow(color: Color(hex: 0x4A3B2A).opacity(light ? 0.07 : 0), radius: 16, y: 8)
     }
 }
 
@@ -278,7 +278,7 @@ struct SoftCircle: View {
                 .font(.system(size: size * 0.3))
                 .foregroundStyle(tint ?? Theme.softText(scheme))
                 .frame(width: size, height: size)
-                .soft(size / 2, fill: scheme == .dark ? Theme.softFill(scheme) : Color(hex: 0xECECEC))
+                .soft(size / 2)
         }
         .buttonStyle(Pressable())
     }

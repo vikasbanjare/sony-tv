@@ -3,7 +3,7 @@ import UIKit
 
 // The remote in the soft look, kept short: status, Lights and Power at the top; the volume with − and +;
 // the touch pad in the middle (swipe to move, tap for OK); Back and Home on the pastel wash; then
-// rewind / play-pause / forward, Mute and More (your apps, Input, Options, typing, settings).
+// rewind / play-pause / forward, Mute and More (Input, Options, typing, settings). Your apps sit in a row above the pad.
 @MainActor
 struct RemoteView: View {
     @EnvironmentObject private var tv: Bravia
@@ -15,7 +15,7 @@ struct RemoteView: View {
 
     var body: some View {
         ZStack {
-            DotPage(pitch: 7, base: 0xF1F1F3)
+            DotPage()
             GeometryReader { geo in
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
@@ -33,6 +33,7 @@ struct RemoteView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 volume
+                if !tv.apps.isEmpty { appsRow }
                 Clickpad { tv.press($0) }
                     .frame(maxWidth: .infinity, maxHeight: 320)
                     .frame(maxHeight: .infinity)
@@ -122,11 +123,11 @@ struct RemoteView: View {
         let value = tv.volume
         let digits = value.map { String($0) } ?? "--"
         let lead = value.map { $0 >= 100 ? "" : $0 >= 10 ? "0" : "00" } ?? "0"
-        let fill = scheme == .dark ? Theme.softFill(scheme) : Color(hex: 0xECECEC)
+        let fill = Theme.softFill(scheme)
         return HStack(spacing: 12) {
             (Text(lead).foregroundStyle(Theme.softGrey(scheme).opacity(0.55))
                 + Text(digits).foregroundStyle(tv.muted ? Theme.softGrey(scheme) : Theme.softText(scheme)))
-                .font(.system(size: 72, weight: .thin))
+                .font(.system(size: 64, weight: .thin))
                 .monospacedDigit()
                 .tracking(-3)
                 .lineLimit(1)
@@ -193,23 +194,47 @@ struct RemoteView: View {
         }
     }
 
-    private var moreMenu: some View {
-        Menu {
-            Section("Apps") {
+    // Your TV apps in one row: swipe sideways, tap to open. Icons snap into place and fade at the edges.
+    private var appsRow: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(spacing: 16) {
                 ForEach(tv.apps) { app in
-                    Button { haptic(.medium); tv.open(app) } label: {
-                        Label {
+                    Button {
+                        haptic(.medium)
+                        tv.open(app)
+                    } label: {
+                        VStack(spacing: 6) {
+                            AppIcon(app: app, data: tv.logos[app.package], size: 54)
+                                .shadow(color: .black.opacity(0.06), radius: 1, y: 1)
+                                .shadow(color: Color(hex: app.background).opacity(0.35), radius: 8, y: 5)
                             Text(app.title)
-                        } icon: {
-                            if let data = tv.logos[app.package], let image = UIImage(data: data) {
-                                Image(uiImage: image)
-                            } else {
-                                Image(systemName: "play.rectangle")
-                            }
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.softText(scheme).opacity(0.75))
+                                .lineLimit(1)
+                                .frame(width: 62)
                         }
                     }
+                    .buttonStyle(Pressable())
+                    .accessibilityLabel("Open \(app.title)")
                 }
             }
+            .scrollTargetLayout()
+            .padding(.vertical, 6)
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.viewAligned)
+        .contentMargins(.horizontal, 20, for: .scrollContent)
+        .padding(.horizontal, -20)
+        .mask {
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.05),
+                                   .init(color: .black, location: 0.95), .init(color: .clear, location: 1)],
+                           startPoint: .leading, endPoint: .trailing)
+        }
+        .frame(height: 88)
+    }
+
+    private var moreMenu: some View {
+        Menu {
             Section {
                 Button { tv.press(.input) } label: { Label("Input", systemImage: "rectangle.on.rectangle") }
                 Button { tv.press(.options) } label: { Label("TV Options", systemImage: "slider.horizontal.3") }
@@ -223,7 +248,7 @@ struct RemoteView: View {
                 .font(.system(size: 19))
                 .foregroundStyle(Theme.softText(scheme))
                 .frame(width: 62, height: 62)
-                .soft(31, fill: scheme == .dark ? Theme.softFill(scheme) : Color(hex: 0xECECEC))
+                .soft(31, fill: Theme.softFill(scheme))
         }
     }
 
@@ -320,7 +345,7 @@ struct Clickpad: View {
                     .allowsHitTesting(false)
             }
             .clipShape(shape)
-            .card(Theme.radius)
+            .soft(Theme.radius)
             .contentShape(shape)
             .gesture(
                 DragGesture(minimumDistance: 0)
