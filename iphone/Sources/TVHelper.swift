@@ -14,7 +14,7 @@ final class TVHelper {
     var host = ""
 
     func installedApps() async throws -> [String: String] {
-        let text = try await request("apps", until: "\n.\n")
+        let text = try await request("apps", until: "\n.\n", wait: 15)
         var apps: [String: String] = [:]
         for line in text.split(separator: "\n") where line != "." {
             let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
@@ -35,41 +35,43 @@ final class TVHelper {
 
     // The app's square icon (newer home screens), for an iPhone-style rounded icon.
     func appIcon(_ package: String) async throws -> Data? {
-        let answer = try await request("appicon \(package)", until: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let answer = try await request("appicon \(package)", until: "\n", wait: 8).trimmingCharacters(in: .whitespacesAndNewlines)
         guard answer != "-", answer != "?", !answer.isEmpty else { return nil }
         return Data(base64Encoded: answer)
     }
 
     func icon(_ package: String) async throws -> Data? {
-        let answer = try await request("icon \(package)", until: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let answer = try await request("icon \(package)", until: "\n", wait: 8).trimmingCharacters(in: .whitespacesAndNewlines)
         guard answer != "-", !answer.isEmpty else { return nil }
         return Data(base64Encoded: answer)
     }
 
     // A short connection per request: send one line, read until the end marker, close.
-    private func request(_ line: String, until end: String) async throws -> String {
+    private func request(_ line: String, until end: String, wait: Double = 4) async throws -> String {
         guard !host.isEmpty else { throw BraviaError.noAnswer }
         let tcp = NWProtocolTCP.Options()
         tcp.connectionTimeout = 3
         let connection = NWConnection(host: NWEndpoint.Host(host), port: Self.port, using: NWParameters(tls: nil, tcp: tcp))
-        let exchange = Exchange(connection: connection, line: line, end: end)
+        let exchange = Exchange(connection: connection, line: line, end: end, wait: wait)
         return try await exchange.run()
     }
 }
 
-// One request on one connection, finished exactly once (answer, error or a 4-second timeout).
+// One request on one connection, finished exactly once (answer, error or timeout: 4 s, longer for the app list and icons).
 @MainActor
 private final class Exchange {
     private let connection: NWConnection
     private let line: String
     private let end: String
     private var received = Data()
+    private let wait: Double
     private var continuation: CheckedContinuation<String, Error>?
 
-    init(connection: NWConnection, line: String, end: String) {
+    init(connection: NWConnection, line: String, end: String, wait: Double) {
         self.connection = connection
         self.line = line
         self.end = end
+        self.wait = wait
     }
 
     func run() async throws -> String {
@@ -80,7 +82,7 @@ private final class Exchange {
             }
             connection.start(queue: .main)
             Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                try? await Task.sleep(nanoseconds: UInt64(self.wait * 1_000_000_000))
                 self.finish(.failure(BraviaError.noAnswer))
             }
         }

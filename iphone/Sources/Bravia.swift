@@ -50,7 +50,7 @@ final class Bravia: ObservableObject {
         didSet { Keychain.save(psk) }
     }
     @Published private(set) var state: TVState = .needsSetup
-    @Published private(set) var apps: [TVApp] = TVApp.defaults
+    @Published private(set) var apps: [TVApp] = Bravia.savedApps() ?? TVApp.defaults
     // Each app's real icon (square, from the TV; its banner on older home screens), fetched once and kept.
     @Published private(set) var logos: [String: Data] = [:]
     @Published private(set) var playing = true
@@ -234,7 +234,20 @@ final class Bravia: ObservableObject {
     // then fetches any logo the iPhone doesn't have yet. Runs on every connect, so a logo that failed
     // once comes the next time. If the helper isn't there (an older home screen), the defaults stay.
     private func loadApps() async {
-        guard let installed = try? await helper.installedApps() else { return }
+        // Asked twice before giving up: a TV that has just woken can take a while to list its apps.
+        var list = try? await helper.installedApps()
+        if list == nil {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            list = try? await helper.installedApps()
+        }
+        guard let installed = list, !installed.isEmpty else {
+            if !appsWarned {
+                appsWarned = true
+                show("Couldn't get the list of apps from the TV, so only the main ones show. Update the TV's home screen "
+                     + "from the Mac: cd ~/sony-tv && git pull && sh build.sh && sh install.sh 192.168.1.50")
+            }
+            return
+        }
         var found: [TVApp] = []
         for var app in TVApp.known {
             let byName = app.named.flatMap { word in
@@ -256,7 +269,10 @@ final class Bravia: ObservableObject {
             .sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
             .map { TVApp(title: $0.value, package: $0.key, background: 0xFFFEFB, foreground: 0x2A2A2C) }
         found += rest
-        if !found.isEmpty { apps = found }
+        if !found.isEmpty {
+            apps = found
+            Self.saveApps(found)
+        }
         for app in apps where logos[app.package] == nil {
             let square = (try? await helper.appIcon(app.package)) ?? nil
             let banner = square == nil ? ((try? await helper.icon(app.package)) ?? nil) : nil
@@ -265,6 +281,23 @@ final class Bravia: ObservableObject {
                 Self.cacheLogo(data, for: app.package)
             }
         }
+    }
+
+    private var appsWarned = false
+
+    // The last app list from the TV, so the whole row shows straight away next time.
+    nonisolated private static func saveApps(_ list: [TVApp]) {
+        let rows = list.map { [$0.title, $0.package, String($0.background), String($0.foreground)] }
+        UserDefaults.standard.set(rows, forKey: "tvApps")
+    }
+
+    nonisolated private static func savedApps() -> [TVApp]? {
+        guard let rows = UserDefaults.standard.array(forKey: "tvApps") as? [[String]], !rows.isEmpty else { return nil }
+        let list = rows.compactMap { r -> TVApp? in
+            guard r.count == 4, let bg = UInt32(r[2]), let fg = UInt32(r[3]) else { return nil }
+            return TVApp(title: r[0], package: r[1], background: bg, foreground: fg)
+        }
+        return list.isEmpty ? nil : list
     }
 
     private static var logoFolder: URL {
