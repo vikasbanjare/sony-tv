@@ -12,6 +12,9 @@ struct RemoteView: View {
     @State private var showSetup = false
     @State private var showKeyboard = false
     @State private var showLights = false
+    // Your arrangement of the apps row: packages moved to the front (in order) and packages hidden.
+    @AppStorage("appsFront") private var front = ""
+    @AppStorage("appsHidden") private var hidden = ""
 
     var body: some View {
         ZStack {
@@ -33,7 +36,7 @@ struct RemoteView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 volume
-                if !tv.apps.isEmpty { appsRow }
+                if !rowApps.isEmpty { appsRow }
                 Clickpad { tv.press($0) }
                     .frame(maxWidth: .infinity, maxHeight: 320)
                     .frame(maxHeight: .infinity)
@@ -194,11 +197,32 @@ struct RemoteView: View {
         }
     }
 
+    // The apps row in your order: the ones you moved to the front first, then the rest; hidden ones left out.
+    private var rowApps: [TVApp] {
+        let firsts = front.split(separator: ",").map(String.init)
+        let gone = Set(hidden.split(separator: ",").map(String.init))
+        let shown = tv.apps.filter { !gone.contains($0.package) }
+        let lead = firsts.compactMap { p in shown.first { $0.package == p } }
+        return lead + shown.filter { !firsts.contains($0.package) }
+    }
+
+    private func moveToFront(_ app: TVApp) {
+        haptic(.medium)
+        let rest = front.split(separator: ",").map(String.init).filter { $0 != app.package }
+        withAnimation(.snappy) { front = ([app.package] + rest).joined(separator: ",") }
+    }
+
+    private func hide(_ app: TVApp) {
+        haptic(.medium)
+        let list = hidden.split(separator: ",").map(String.init).filter { $0 != app.package }
+        withAnimation(.snappy) { hidden = (list + [app.package]).joined(separator: ",") }
+    }
+
     // Your TV apps in one row: swipe sideways, tap to open. Icons snap into place and fade at the edges.
     private var appsRow: some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 16) {
-                ForEach(tv.apps) { app in
+                ForEach(rowApps) { app in
                     Button {
                         haptic(.medium)
                         tv.open(app)
@@ -216,6 +240,10 @@ struct RemoteView: View {
                     }
                     .buttonStyle(Pressable())
                     .accessibilityLabel("Open \(app.title)")
+                    .contextMenu {
+                        Button { moveToFront(app) } label: { Label("Move to front", systemImage: "arrow.left.to.line") }
+                        Button(role: .destructive) { hide(app) } label: { Label("Hide", systemImage: "eye.slash") }
+                    }
                 }
             }
             .scrollTargetLayout()
@@ -240,6 +268,9 @@ struct RemoteView: View {
                 Button { tv.press(.options) } label: { Label("TV Options", systemImage: "slider.horizontal.3") }
                 if tv.canType {
                     Button { showKeyboard = true } label: { Label("Type on TV", systemImage: "keyboard") }
+                }
+                if !hidden.isEmpty {
+                    Button { withAnimation(.snappy) { hidden = "" } } label: { Label("Show hidden apps", systemImage: "eye") }
                 }
                 Button { showSetup = true } label: { Label("Remote Settings", systemImage: "gearshape") }
             }
