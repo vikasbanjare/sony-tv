@@ -129,6 +129,25 @@ final class Bravia: ObservableObject {
         for _ in 0..<abs(steps) { press(steps > 0 ? .volumeUp : .volumeDown) }
     }
 
+    // Sets the volume straight to a level (0-100), from the volume slider. While dragging, only the latest
+    // level is sent, about 12 times a second, so the TV keeps up however fast you slide.
+    func setVolume(_ level: Int) {
+        let level = max(0, min(100, level))
+        volume = level
+        pendingVolume = level
+        guard volumeSender == nil else { return }
+        volumeSender = Task { @MainActor in
+            while let next = self.pendingVolume {
+                self.pendingVolume = nil
+                try? await self.ssip.control("VOLU", String(format: "%016d", next))
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
+            self.volumeSender = nil
+        }
+    }
+    private var pendingVolume: Int?
+    private var volumeSender: Task<Void, Never>?
+
     // Sony's remote has separate Play and Pause buttons, so this alternates between them.
     func playPause() {
         // Shared with the Lock Screen and Siri actions, so they all alternate together.

@@ -127,18 +127,28 @@ struct RemoteView: View {
         let digits = value.map { String($0) } ?? "--"
         let lead = value.map { $0 >= 100 ? "" : $0 >= 10 ? "0" : "00" } ?? "0"
         let fill = Theme.softFill(scheme)
-        return HStack(spacing: 12) {
-            (Text(lead).foregroundStyle(Theme.softGrey(scheme).opacity(0.55))
-                + Text(digits).foregroundStyle(tv.muted ? Theme.softGrey(scheme) : Theme.softText(scheme)))
-                .font(.system(size: 64, weight: .thin))
-                .monospacedDigit()
-                .tracking(-3)
-                .lineLimit(1)
-                .contentTransition(.numericText())
-                .animation(.snappy, value: value)
-            Spacer()
-            RepeatButton(symbol: "minus", width: 54, height: 54) { tv.stepVolume(-1) }.soft(27, fill: fill)
-            RepeatButton(symbol: "plus", width: 54, height: 54) { tv.stepVolume(1) }.soft(27, fill: fill)
+        return VStack(spacing: 2) {
+            HStack(spacing: 12) {
+                (Text(lead).foregroundStyle(Theme.softGrey(scheme).opacity(0.55))
+                    + Text(digits).foregroundStyle(tv.muted ? Theme.softGrey(scheme) : Theme.softText(scheme)))
+                    .font(.system(size: 58, weight: .thin))
+                    .monospacedDigit()
+                    .tracking(-3)
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
+                    .animation(.snappy, value: value)
+                Spacer()
+                RepeatButton(symbol: "minus", width: 52, height: 52) { tv.stepVolume(-1) }.soft(26, fill: fill)
+                RepeatButton(symbol: "plus", width: 52, height: 52) { tv.stepVolume(1) }.soft(26, fill: fill)
+            }
+            // Slide to set the volume fast: anywhere on the bar, as quickly as you like.
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.fill").font(.system(size: 11)).foregroundStyle(Theme.softGrey(scheme))
+                SoftSlider(value: Binding(get: { tv.volume ?? 0 }, set: { tv.setVolume($0) }))
+                Image(systemName: "speaker.wave.3.fill").font(.system(size: 11)).foregroundStyle(Theme.softGrey(scheme))
+            }
+            .opacity(value == nil ? 0.4 : 1)
+            .disabled(value == nil)
         }
     }
 

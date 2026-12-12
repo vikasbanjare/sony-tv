@@ -1,7 +1,12 @@
 package com.ansub.tvhome;
 
 import android.accessibilityservice.AccessibilityService;
+import android.content.Context;
 import android.content.Intent;
+import android.media.AudioManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -19,13 +24,58 @@ import android.view.accessibility.AccessibilityEvent;
 // code. So the button is matched by that scan code as well as by Android's Settings key.
 // Every other non-arrow button is written to the log (tag PetKeys) to find any such key quickly:
 //   adb logcat -s PetKeys
+//
+// Holding Volume: with any key-filtering accessibility service on, Android's own key repeat can stall
+// part way through a long press (the volume stops moving while the button is still held). So while a
+// volume button is held, this watches for the repeats; if none has come for a moment, it keeps turning
+// the volume itself, about 10 steps a second, until the button is let go (and never for more than 15 s).
 public final class KeyService extends AccessibilityService {
     private static final int KEY_FN_2 = 0x1df; // Linux input code of the Sony remote's gear button
+    private static final long STALL_MS = 260, STEP_MS = 100, MAX_HOLD_MS = 15000;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private int heldVolume;          // KEYCODE_VOLUME_UP / _DOWN while held, else 0
+    private long heldSince, lastSeen;
+    private final Runnable keepGoing = new Runnable() {
+        @Override public void run() {
+            if (heldVolume == 0) return;
+            long now = SystemClock.uptimeMillis();
+            if (now - heldSince > MAX_HOLD_MS) { heldVolume = 0; return; }
+            if (now - lastSeen >= STALL_MS) {
+                AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (audio != null) {
+                    audio.adjustSuggestedStreamVolume(heldVolume == KeyEvent.KEYCODE_VOLUME_UP
+                            ? AudioManager.ADJUST_RAISE : AudioManager.ADJUST_LOWER,
+                            AudioManager.USE_DEFAULT_STREAM_TYPE, AudioManager.FLAG_SHOW_UI);
+                }
+            }
+            main.postDelayed(this, STEP_MS);
+        }
+    };
+
+    private void volume(KeyEvent e) {
+        int code = e.getKeyCode();
+        if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) return;
+        long now = SystemClock.uptimeMillis();
+        if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            if (e.getRepeatCount() == 0 || heldVolume != code) {
+                heldVolume = code;
+                heldSince = now;
+                main.removeCallbacks(keepGoing);
+                main.postDelayed(keepGoing, 450); // the TV's own repeat normally starts by then
+            }
+            lastSeen = now;
+        } else if (e.getAction() == KeyEvent.ACTION_UP && heldVolume == code) {
+            heldVolume = 0;
+            main.removeCallbacks(keepGoing);
+        }
+    }
 
     @Override
     protected boolean onKeyEvent(KeyEvent e) {
         int code = e.getKeyCode(), scan = e.getScanCode();
         boolean settings = code == KeyEvent.KEYCODE_SETTINGS || scan == KEY_FN_2;
+        volume(e);
         if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0 && !arrow(code))
             Log.i("PetKeys", KeyEvent.keyCodeToString(code) + " scan " + scan + (settings ? " -> Settings" : ""));
         if (!settings) return false;
