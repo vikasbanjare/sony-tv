@@ -57,10 +57,10 @@ struct Smooth {
 //   - pure red, green and blue on this TV, as this camera sees them, give a 3 x 3 colour correction,
 //     so what's read is the colour the TV is showing, not the camera's idea of it. White too bright
 //     for the camera (burnt out)? It flashes again a little darker.
-// Then it zooms in on the TV and, with Auto track on, follows it frame by frame (Vision object
-// tracking), so the outline stays on the screen when the iPhone moves; if the TV is lost it looks for it
-// again near where it was, and only flashes again if that fails. With Auto track off the outline stays
-// put. If the TV app can't be reached, it falls back to Apple's rectangle detection, and you can tap
+// With Auto track on it then keeps finding the screen several times a second as the region of the
+// picture that glows and keeps changing (the room is darker and still), so the outline follows the TV
+// when the iPhone moves, whatever is playing. With Auto track off it zooms in on the TV and the outline
+// stays put. If the TV app can't be reached, it falls back to Apple's rectangle detection, and you can tap
 // the TV to pick it.
 final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     @Published private(set) var color = Color.black
@@ -90,9 +90,13 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
             let on = autoTrack
             queue.async {
                 self.tracking = on
-                self.trackRequest = nil
-                self.trackStartIn = on ? 2 : -1
                 self.misses = 0
+                // Following needs the whole picture: undo the zoom, keeping the outline where it is.
+                if on, let quad = self.quad, self.zoomFactor > 1 {
+                    let z = self.zoomFactor
+                    self.quad = quad.map { CGPoint(x: 0.5 + ($0.x - 0.5) / z, y: 0.5 + ($0.y - 0.5) / z) }
+                    self.setZoom(1)
+                }
             }
         }
     }
@@ -170,8 +174,6 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         hint = nil
         queue.async {
             self.quad = nil
-            self.trackRequest = nil
-            self.reacquiring = false
             self.correction = nil
             self.recording = false
             self.readMiddle = false
@@ -194,8 +196,6 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         queue.async {
             let z = self.zoomFactor
             self.quad = nil
-            self.trackRequest = nil
-            self.reacquiring = false
             self.readMiddle = false
             self.setZoom(1)
             self.wantRectangle = CGPoint(x: 0.5 + (point.x - 0.5) / z, y: 0.5 + (point.y - 0.5) / z)
@@ -311,21 +311,17 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         let box = Self.bounds(found)
         let reach = max(0.5 - box.minX, box.maxX - 0.5, 0.5 - box.minY, box.maxY - 0.5)
         let z = max(1, min(0.46 / max(0.05, Double(reach)), 0.8 / max(0.05, Double(box.width))))
-        if z > 1.15, let applied = setZoom(CGFloat(z)) {
+        if !tracking, z > 1.15, let applied = setZoom(CGFloat(z)) {
             corners = found.map { CGPoint(x: 0.5 + ($0.x - 0.5) * applied, y: 0.5 + ($0.y - 0.5) * applied) }
         }
         quad = corners
-        reacquiring = false
-        reacquireFails = 0
         misses = 0
-        trackRequest = nil
-        trackStartIn = tracking ? 4 : -1        // let the zoom settle, then start following
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 self.screen = corners
                 self.looking = false
                 self.lost = false
-                if self.hint == "Lost the TV. Looking for it again" { self.hint = nil }
+                if self.hint == "Can't see the TV. Keep it in view" { self.hint = nil }
             }
         }
     }
@@ -350,22 +346,17 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     private var readMiddle = false               // not found: read the middle of the picture
     private var frames: [[Float]] = []
     private var wantRectangle: CGPoint?          // (-1, -1): the best rectangle anywhere
-    private var lostQuad: [CGPoint]?             // the outline (unzoomed) while looking for it again
     private var rectangleWait = 0
     private var zoomFactor: CGFloat = 1
     private var frameNote = CGSize.zero
 
-    // Following the TV (on the camera queue).
-    private let sequence = VNSequenceRequestHandler()
+    // Following the TV (on the camera queue): per cell, how bright it is and how much it changes.
     private var tracking = UserDefaults.standard.object(forKey: "autoTrack") as? Bool ?? true
-    private var trackRequest: VNTrackObjectRequest?
-    private var trackBox = CGRect.zero           // the box being followed, top-down 0-1
-    private var trackStartIn = -1                // frames until tracking starts; -1: not waiting
+    private var glow: [Float] = []
+    private var change: [Float] = []
+    private var lastLuma: [Float] = []
     private var trackTick = 0
     private var misses = 0
-    private var reacquiring = false
-    private var reacquireFails = 0
-    private var lastPublished = Date.distantPast
 
     // The colour (linear light) of each cell of one frame: r, g, b per cell.
     private func grid(_ bytes: UnsafeMutablePointer<UInt8>, row: Int, width: Int, height: Int) -> [Float] {
@@ -406,7 +397,7 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         let on = swing.map { $0 >= top * 0.35 }
         let screenCells = Self.biggestPatch(on, gw: Self.gw, gh: Self.gh)
         guard screenCells.count >= 12,
-              let corners = Self.corners(of: screenCells, gw: Self.gw, gh: Self.gh),
+              let corners = Self.fittedCorners(screenCells),
               Self.convex(corners) else { return nil }
         let inside = Self.cellsInside(corners, gw: Self.gw, gh: Self.gh).count
         guard inside > 0, Double(screenCells.count) / Double(inside) >= 0.6 else { return nil }
@@ -476,6 +467,16 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         let found = (request.results ?? []).map { rect in
             [rect.topLeft, rect.topRight, rect.bottomRight, rect.bottomLeft].map { CGPoint(x: $0.x, y: 1 - $0.y) }
         }
+        // First choice: the glowing patch (the whole screen), with Vision's corners if one of its
+        // rectangles matches that patch's outline (they're more exact).
+        let lumaF = luma.map { Float($0) }
+        if let patch = Self.screenPatch(glow: lumaF, change: change.count == lumaF.count ? change : [],
+                                        near: nil, point: anywhere ? nil : point) {
+            let box = Self.bounds(patch)
+            let match = found.map { ($0, Self.overlap(Self.bounds($0), box)) }.max { $0.1 < $1.1 }
+            lock(match.map { $0.1 > 0.8 } == true ? match!.0 : patch)
+            return
+        }
         var winner: [CGPoint]?
         var best = 0.0
         for corners in found where anywhere || Self.contains(corners, point) {
@@ -486,16 +487,6 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         }
         if let winner {
             lock(winner)
-        } else if reacquiring, let last = lostQuad {
-            // Not found near where it was: keep the old outline, and after a few tries flash again.
-            reacquiring = false
-            reacquireFails += 1
-            if reacquireFails >= 3 {
-                reacquireFails = 0
-                DispatchQueue.main.async { MainActor.assumeIsolated { self.findAgain() } }
-            } else {
-                lock(last)
-            }
         } else if !anywhere {
             lock([CGPoint(x: point.x - 0.2, y: point.y - 0.08), CGPoint(x: point.x + 0.2, y: point.y - 0.08),
                   CGPoint(x: point.x + 0.2, y: point.y + 0.08), CGPoint(x: point.x - 0.2, y: point.y + 0.08)])
@@ -525,70 +516,193 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         return contrast >= need ? contrast * pow(area, 0.25) : nil
     }
 
-    // MARK: Moving the iPhone
-
 
     // MARK: Following the TV
 
-    // Moves the outline with the TV, every other frame. Lost for about half a second: looks for the
-    // TV's rectangle again near where it was (unzoomed), keeping the colour correction.
-    private func follow(_ pixels: CVPixelBuffer) {
-        guard let current = quad else { return }
-        if trackStartIn > 0 { trackStartIn -= 1; return }
-        if trackStartIn == 0 || trackRequest == nil {
-            trackStartIn = -1
-            let box = Self.bounds(current)
-            trackBox = box
-            let seed = VNDetectedObjectObservation(boundingBox: CGRect(x: box.minX, y: 1 - box.maxY,
-                                                                       width: box.width, height: box.height))
-            let request = VNTrackObjectRequest(detectedObjectObservation: seed)
-            request.trackingLevel = .accurate
-            trackRequest = request
+    // Keeps, per cell, a running average of its brightness and of how much it changes frame to frame;
+    // three times a second finds the screen from them and glides the outline to it.
+    private func follow(_ frame: [Float]) {
+        let n = Self.gw * Self.gh
+        var luma = [Float](repeating: 0, count: n)
+        for k in 0..<n { luma[k] = 0.2126 * frame[k * 3] + 0.7152 * frame[k * 3 + 1] + 0.0722 * frame[k * 3 + 2] }
+        if glow.count != n { glow = luma; change = [Float](repeating: 0, count: n); lastLuma = luma; return }
+        for k in 0..<n {
+            glow[k] += (luma[k] - glow[k]) * 0.08
+            change[k] += (abs(luma[k] - lastLuma[k]) - change[k]) * 0.08
+        }
+        lastLuma = luma
+        trackTick += 1
+        guard trackTick % 10 == 0, quad != nil || readMiddle else { return }
+        guard let found = Self.screenPatch(glow: glow, change: change, near: quad, point: nil) else {
+            misses += 1
+            if misses == 6 { DispatchQueue.main.async { self.hint = "Can't see the TV. Keep it in view" } }
             return
         }
-        trackTick += 1
-        guard trackTick % 2 == 0, let request = trackRequest else { return }
-        try? sequence.perform([request], on: pixels, orientation: .up)
-        guard let result = request.results?.first as? VNDetectedObjectObservation else { misses += 2; return lostCheck() }
-        request.inputObservation = result
-        guard result.confidence >= 0.4 else { misses += 2; return lostCheck() }
+        if misses >= 6 { DispatchQueue.main.async { if self.hint == "Can't see the TV. Keep it in view" { self.hint = nil } } }
         misses = 0
-        let seen = CGRect(x: result.boundingBox.minX, y: 1 - result.boundingBox.maxY,
-                          width: result.boundingBox.width, height: result.boundingBox.height)
-        // Glide towards what was seen, ignoring sub-pixel jitter.
-        let old = trackBox
-        let k: CGFloat = 0.5
-        let box = CGRect(x: old.minX + (seen.minX - old.minX) * k, y: old.minY + (seen.minY - old.minY) * k,
-                         width: old.width + (seen.width - old.width) * k, height: old.height + (seen.height - old.height) * k)
-        guard abs(box.midX - old.midX) + abs(box.midY - old.midY) + abs(box.width - old.width) > 0.003,
-              old.width > 0, old.height > 0 else { return }
-        let moved = current.map { p in
-            CGPoint(x: box.minX + (p.x - old.minX) / old.width * box.width,
-                    y: box.minY + (p.y - old.minY) / old.height * box.height)
+        guard let current = quad else {
+            // Was reading the middle of the picture: the TV is visible now.
+            readMiddle = false
+            quad = found
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self.screen = found
+                    self.lost = false
+                }
+            }
+            return
         }
-        trackBox = box
+        // Big jump (the iPhone moved): go most of the way at once; otherwise glide.
+        let jump = zip(current, found).map { abs($0.x - $1.x) + abs($0.y - $1.y) }.max() ?? 0
+        guard jump > 0.006 else { return }
+        let k: CGFloat = jump > 0.08 ? 0.7 : 0.35
+        let moved = zip(current, found).map { CGPoint(x: $0.x + ($1.x - $0.x) * k, y: $0.y + ($1.y - $0.y) * k) }
         quad = moved
-        // Drifted off the picture: find it again.
-        if moved.contains(where: { $0.x < -0.05 || $0.x > 1.05 || $0.y < -0.05 || $0.y > 1.05 }) { misses = 99; return lostCheck() }
-        guard Date().timeIntervalSince(lastPublished) > 1.0 / 20 else { return }
-        lastPublished = Date()
         DispatchQueue.main.async { MainActor.assumeIsolated { self.screen = moved } }
     }
 
-    private func lostCheck() {
-        guard misses >= 30, !reacquiring, let current = quad else { return }
-        // Back to no zoom, then look for the rectangle where the TV was.
-        let z = zoomFactor
-        let unzoomed = current.map { CGPoint(x: 0.5 + ($0.x - 0.5) / z, y: 0.5 + ($0.y - 0.5) / z) }
-        let box = Self.bounds(unzoomed)
-        reacquiring = true
-        lostQuad = unzoomed
-        trackRequest = nil
-        misses = 0
-        setZoom(1)
-        wantRectangle = CGPoint(x: min(0.95, max(0.05, box.midX)), y: min(0.95, max(0.05, box.midY)))
-        rectangleWait = 4
-        DispatchQueue.main.async { MainActor.assumeIsolated { self.hint = "Lost the TV. Looking for it again" } }
+    // The screen on the grid: cells clearly brighter than the rest (Otsu's split of the brightness),
+    // plus dimmer cells that keep changing (dark scenes), joined up; the best patch is the biggest and
+    // busiest one, preferring the one near the last outline or containing the tapped point.
+    private static func screenPatch(glow linear: [Float], change: [Float], near: [CGPoint]?, point: CGPoint?) -> [CGPoint]? {
+        let n = gw * gh
+        guard linear.count == n else { return nil }
+        // Split on brightness as the eye sees it, so dim parts of the picture still count as screen.
+        let glow = linear.map { pow(max(0, $0), 1 / 2.2) }
+        let split = otsu(glow)
+        guard split > 0.05 else { return nil }
+        let busy = change.count == n ? max(0.004, change.sorted()[Int(Double(n) * 0.9)] * 0.5) : Float.infinity
+        var on = (0..<n).map { k in glow[k] >= split * 0.6 || (change.count == n && change[k] >= busy && glow[k] >= split * 0.3) }
+        // Close small gaps (dark parts of the picture, subtitles) so the screen stays one patch.
+        var grown = on
+        for k in 0..<n where !on[k] {
+            let i = k % gw, j = k / gw
+            var count = 0
+            for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let ni = i + di, nj = j + dj
+                if ni >= 0, nj >= 0, ni < gw, nj < gh, on[nj * gw + ni] { count += 1 }
+            }
+            if count >= 2 { grown[k] = true }
+        }
+        on = grown
+        let nearCells = near.map { Set(cellsInside($0, gw: gw, gh: gh)) } ?? []
+        var seen = [Bool](repeating: false, count: n)
+        var best: [Int] = []
+        var bestScore = 0.0
+        for start in 0..<n where on[start] && !seen[start] {
+            var cells: [Int] = []
+            var stack = [start]
+            seen[start] = true
+            while let k = stack.popLast() {
+                cells.append(k)
+                let i = k % gw, j = k / gw
+                for (di, dj) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let ni = i + di, nj = j + dj
+                    guard ni >= 0, nj >= 0, ni < gw, nj < gh else { continue }
+                    let m = nj * gw + ni
+                    if on[m] && !seen[m] { seen[m] = true; stack.append(m) }
+                }
+            }
+            guard cells.count >= 24 else { continue }
+            if let point {
+                let pk = min(gh - 1, Int(point.y * Double(gh))) * gw + min(gw - 1, Int(point.x * Double(gw)))
+                if !cells.contains(pk) { continue }
+            }
+            let activity = change.count == n ? Double(cells.reduce(Float(0)) { $0 + change[$1] }) / Double(cells.count) : 0
+            let shared = nearCells.isEmpty ? 0 : Double(cells.filter { nearCells.contains($0) }.count) / Double(max(1, nearCells.count))
+            let score = Double(cells.count) * (1 + activity * 60) * (1 + 2 * shared)
+            if score > bestScore { bestScore = score; best = cells }
+        }
+        guard !best.isEmpty, let corners = fittedCorners(best), convex(corners),
+              !corners.contains(where: { $0.x < -0.1 || $0.x > 1.1 || $0.y < -0.1 || $0.y > 1.1 }) else { return nil }
+        let area = Double(abs(shoelace(corners)))
+        return area >= 0.015 && area <= 0.95 ? corners : nil
+    }
+
+    // The patch's four edges as straight lines fitted to its outline (ignoring ragged bits), and their
+    // crossings as the corners. Holes and bumps in the patch don't move them.
+    private static func fittedCorners(_ cells: [Int]) -> [CGPoint]? {
+        var rows: [Int: (Int, Int)] = [:], cols: [Int: (Int, Int)] = [:]
+        for k in cells {
+            let x = k % gw, y = k / gw
+            rows[y] = rows[y].map { (min($0.0, x), max($0.1, x)) } ?? (x, x)
+            cols[x] = cols[x].map { (min($0.0, y), max($0.1, y)) } ?? (y, y)
+        }
+        func middle(_ keys: [Int]) -> [Int] {
+            let sorted = keys.sorted()
+            guard let a = sorted.first, let b = sorted.last else { return [] }
+            let span = Double(b - a)
+            let kept = sorted.filter { Double($0) >= Double(a) + 0.15 * span && Double($0) <= Double(b) - 0.15 * span }
+            return kept.count >= 3 ? kept : sorted
+        }
+        let ys = middle(Array(rows.keys)), xs = middle(Array(cols.keys))
+        guard ys.count >= 3, xs.count >= 3,
+              let left = fit(ys.map { (Double($0) + 0.5, Double(rows[$0]!.0)) }),
+              let right = fit(ys.map { (Double($0) + 0.5, Double(rows[$0]!.1 + 1)) }),
+              let top = fit(xs.map { (Double($0) + 0.5, Double(cols[$0]!.0)) }),
+              let bottom = fit(xs.map { (Double($0) + 0.5, Double(cols[$0]!.1 + 1)) }) else { return nil }
+        // Side lines are x = a·y + b, top and bottom y = a·x + b.
+        func meet(_ v: (Double, Double), _ h: (Double, Double)) -> CGPoint? {
+            let d = 1 - h.0 * v.0
+            guard abs(d) > 0.01 else { return nil }
+            let y = (h.0 * v.1 + h.1) / d
+            let x = v.0 * y + v.1
+            return CGPoint(x: x / Double(gw), y: y / Double(gh))
+        }
+        guard let a = meet(left, top), let b = meet(right, top), let c = meet(right, bottom), let d = meet(left, bottom)
+        else { return nil }
+        return [a, b, c, d]
+    }
+
+    // A straight line v = a·u + b through the points, fitted again without the worst quarter, twice.
+    private static func fit(_ points: [(Double, Double)]) -> (Double, Double)? {
+        func solve(_ p: [(Double, Double)]) -> (Double, Double)? {
+            let n = Double(p.count)
+            let su = p.reduce(0) { $0 + $1.0 }, sv = p.reduce(0) { $0 + $1.1 }
+            let suu = p.reduce(0) { $0 + $1.0 * $1.0 }, suv = p.reduce(0) { $0 + $1.0 * $1.1 }
+            let den = n * suu - su * su
+            guard abs(den) > 1e-9 else { return nil }
+            let a = (n * suv - su * sv) / den
+            return (a, (sv - a * su) / n)
+        }
+        guard var line = solve(points) else { return nil }
+        var kept = points
+        for _ in 0..<2 {
+            let misses = kept.map { abs($0.1 - (line.0 * $0.0 + line.1)) }
+            let cut = misses.sorted()[Int(Double(misses.count - 1) * 0.75)]
+            let next = zip(kept, misses).filter { $0.1 <= cut + 1e-9 }.map { $0.0 }
+            guard next.count >= 3, let better = solve(next) else { break }
+            kept = next
+            line = better
+        }
+        return line
+    }
+
+    // Otsu's threshold: the brightness that best splits the cells into dark and bright.
+    private static func otsu(_ values: [Float]) -> Float {
+        let top = max(0.0001, values.max() ?? 0)
+        var histogram = [Double](repeating: 0, count: 64)
+        for v in values { histogram[min(63, Int(v / top * 63))] += 1 }
+        let total = Double(values.count)
+        let sum = histogram.enumerated().reduce(0.0) { $0 + Double($1.offset) * $1.element }
+        var weightLow = 0.0, sumLow = 0.0, best = 0.0, split = 0
+        for t in 0..<64 {
+            weightLow += histogram[t]
+            guard weightLow > 0, weightLow < total else { continue }
+            sumLow += Double(t) * histogram[t]
+            let meanLow = sumLow / weightLow, meanHigh = (sum - sumLow) / (total - weightLow)
+            let between = weightLow * (total - weightLow) * (meanLow - meanHigh) * (meanLow - meanHigh)
+            if between > best { best = between; split = t }
+        }
+        return Float(split + 1) / 63 * top
+    }
+
+    // How much two boxes overlap (intersection over union).
+    private static func overlap(_ a: CGRect, _ b: CGRect) -> Double {
+        let i = a.intersection(b)
+        guard !i.isNull else { return 0 }
+        let inter = Double(i.width * i.height)
+        return inter / max(0.0001, Double(a.width * a.height + b.width * b.height) - inter)
     }
 
     // MARK: Each frame
@@ -618,8 +732,7 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
             return
         }
         guard quad != nil || readMiddle else { return }
-        if tracking, quad != nil { follow(pixels) }
-        guard quad != nil || readMiddle else { return }
+        if tracking { follow(grid(bytes, row: row, width: width, height: height)) }
         read(bytes, row: row, width: Double(width), height: Double(height))
     }
 
@@ -737,20 +850,6 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
             if found.count > best.count { best = found }
         }
         return best
-    }
-
-    // A patch's four corners: the cells furthest towards each corner (the picture is 3:4).
-    private static func corners(of cells: [Int], gw: Int, gh: Int) -> [CGPoint]? {
-        let cw = 3.0 / Double(gw), ch = 4.0 / Double(gh)
-        let points = cells.map { (x: Double($0 % gw) * cw + cw / 2, y: Double($0 / gw) * ch + ch / 2) }
-        guard let tl = points.min(by: { $0.x + $0.y < $1.x + $1.y }),
-              let br = points.max(by: { $0.x + $0.y < $1.x + $1.y }),
-              let tr = points.max(by: { $0.x - $0.y < $1.x - $1.y }),
-              let bl = points.min(by: { $0.x - $0.y < $1.x - $1.y }) else { return nil }
-        return [CGPoint(x: (tl.x - cw / 2) / 3, y: (tl.y - ch / 2) / 4),
-                CGPoint(x: (tr.x + cw / 2) / 3, y: (tr.y - ch / 2) / 4),
-                CGPoint(x: (br.x + cw / 2) / 3, y: (br.y + ch / 2) / 4),
-                CGPoint(x: (bl.x - cw / 2) / 3, y: (bl.y + ch / 2) / 4)]
     }
 
     private static func cellsInside(_ corners: [CGPoint], gw: Int, gh: Int) -> [Int] {
