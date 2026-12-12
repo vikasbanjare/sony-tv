@@ -15,6 +15,7 @@ struct LightsView: View {
     @State private var showColour = false
     @State private var showHelp = false
     @State private var settleSend: Task<Void, Never>?
+    @State private var calibrating: Light?
 
     var body: some View {
         ZStack {
@@ -52,6 +53,7 @@ struct LightsView: View {
         .onChange(of: white) { _, _ in sendPick() }
         .task { if bus.lights.isEmpty { await bus.scan() } }
         .fullScreenCover(isPresented: $syncing) { SyncView(bus: bus) }
+        .sheet(item: $calibrating) { light in CalibrateView(light: light, bus: bus) }
     }
 
     // MARK: Pieces
@@ -174,6 +176,9 @@ struct LightsView: View {
                 ForEach(Follow.allCases) { follow in Text(follow.title).tag(follow.rawValue) }
             }
             Button { bus.blink(light) } label: { Label("Blink", systemImage: "light.beacon.max") }
+            Button { calibrating = light } label: {
+                Label(light.colourFix == nil ? "Calibrate colours" : "Calibrate colours (done)", systemImage: "camera.aperture")
+            }
             Button(role: .destructive) { bus.forget(light) } label: { Label("Forget", systemImage: "trash") }
         }
     }

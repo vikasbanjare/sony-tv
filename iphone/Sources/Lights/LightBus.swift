@@ -33,6 +33,9 @@ struct Light: Identifiable, Hashable, Codable {
     var name: String
     var on = true
     var follows: Follow? = nil  // nil: automatic (1st light the main colour, 2nd the next, ...)
+    // From "Calibrate colours": turns the colour wanted (red, green, blue, linear) into what to send this
+    // light's LEDs so it looks that colour (3 x 3, row by row). nil: not calibrated, a typical balance is used.
+    var colourFix: [Double]? = nil
     var id: String { kind.rawValue + "@" + ip }
 
     var brand: String {
@@ -177,21 +180,67 @@ final class LightBus: ObservableObject {
 
     private func send(_ light: Light, r: Double, g: Double, b: Double, brightness: Double, live: Bool, white: Bool,
                       temp: Int = 5000) {
-        let red = Int((max(0, min(1, r)) * 255).rounded())
-        let green = Int((max(0, min(1, g)) * 255).rounded())
-        let blue = Int((max(0, min(1, b)) * 255).rounded())
         let dim = max(10, min(100, Int((brightness * 100).rounded())))
+        let drive = LightColour.drive(r: r, g: g, b: b, fix: light.colourFix, kind: light.kind)
         switch light.kind {
         case .wiz:
-            // Colours use only the colour LEDs (c and w off), so the white LEDs don't wash them out.
-            let pilot = white
-                ? #"{"method":"setPilot","params":{"state":true,"temp":\#(temp),"dimming":\#(dim)}}"#
-                : #"{"method":"setPilot","params":{"state":true,"r":\#(red),"g":\#(green),"b":\#(blue),"c":0,"w":0,"dimming":\#(dim)}}"#
+            // WiZ bulbs only show a colour properly from two of the red/green/blue LEDs (the WiZ app never
+            // lights all three); paler colours come from adding the warm white LED, as the WiZ app does.
+            let pilot: String
+            if white || drive.saturation < 0.06 {
+                pilot = #"{"method":"setPilot","params":{"state":true,"temp":\#(temp),"dimming":\#(dim)}}"#
+            } else {
+                let rgb = drive.rgb.map { Int(($0 * 255).rounded()) }
+                pilot = #"{"method":"setPilot","params":{"state":true,"r":\#(rgb[0]),"g":\#(rgb[1]),"b":\#(rgb[2]),"c":0,"w":\#(drive.warm),"dimming":\#(dim)}}"#
+            }
             wiz.send(pilot, to: light.ip)
         case .yeelight:
-            let rgb = max(1, (red << 16) | (green << 8) | blue)
-            yeelight(light.ip).command("set_scene", white ? ["ct", temp, max(1, dim)] : ["color", rgb, max(1, dim)], live: live)
+            // Yeelight takes hue and saturation directly, which keeps its colours true.
+            let params: [Any] = white || drive.saturation < 0.06
+                ? ["ct", temp, max(1, dim)]
+                : ["hsv", Int(drive.hue.rounded()) % 360, Int((drive.saturation * 100).rounded()), max(1, dim)]
+            yeelight(light.ip).command("set_scene", params, live: live)
         }
+    }
+
+    // MARK: Colour calibration (raw LED colours, bypassing the corrections above)
+
+    enum Probe { case off, white, red, green, blue }
+
+    func probe(_ light: Light, _ probe: Probe) {
+        switch light.kind {
+        case .wiz:
+            let json: String
+            switch probe {
+            case .off: json = #"{"method":"setPilot","params":{"state":false}}"#
+            case .white: json = #"{"method":"setPilot","params":{"state":true,"temp":4000,"dimming":100}}"#
+            case .red: json = #"{"method":"setPilot","params":{"state":true,"r":255,"g":0,"b":0,"c":0,"w":0,"dimming":100}}"#
+            case .green: json = #"{"method":"setPilot","params":{"state":true,"r":0,"g":255,"b":0,"c":0,"w":0,"dimming":100}}"#
+            case .blue: json = #"{"method":"setPilot","params":{"state":true,"r":0,"g":0,"b":255,"c":0,"w":0,"dimming":100}}"#
+            }
+            wiz.send(json, to: light.ip)
+        case .yeelight:
+            let link = yeelight(light.ip)
+            switch probe {
+            case .off: link.command("set_power", ["off", "sudden", 0])
+            case .white: link.command("set_scene", ["ct", 4000, 100])
+            case .red: link.command("set_scene", ["color", 0xFF0000, 100])
+            case .green: link.command("set_scene", ["color", 0x00FF00, 100])
+            case .blue: link.command("set_scene", ["color", 0x0000FF, 100])
+            }
+        }
+    }
+
+    func setColourFix(_ light: Light, _ fix: [Double]?) {
+        guard let index = lights.firstIndex(where: { $0.id == light.id }) else { return }
+        lights[index].colourFix = fix
+        save()
+    }
+
+    // Shows one colour on one light, through the corrections (to check a calibration).
+    func show(_ light: Light, r: Double, g: Double, b: Double) {
+        guard let current = lights.first(where: { $0.id == light.id }) else { return }
+        send(current, r: r, g: g, b: b, brightness: 1, live: false, white: false)
     }
 
     // Live sync: Yeelight lamps switch to music mode so they can keep up.
@@ -213,6 +262,54 @@ final class LightBus: ObservableObject {
 
     private func save() {
         if let data = try? JSONEncoder().encode(lights) { UserDefaults.standard.set(data, forKey: "lights") }
+    }
+}
+
+// MARK: - From a colour to what the LEDs get
+
+enum LightColour {
+    struct Drive {
+        var rgb: [Double]       // 0-1, the colour LEDs, at most two lit
+        var warm: Int           // 0-255, the warm white LED (WiZ), for paler colours
+        var hue: Double         // degrees, of the colour as the light should show it
+        var saturation: Double  // 0-1
+    }
+
+    // Without a calibration: a typical colour bulb's green LED is much brighter than its red and blue,
+    // so equal values look green-yellow-ish. These tone it down (measured per light by "Calibrate colours").
+    static func typical(_ kind: Light.Kind) -> [Double] {
+        switch kind {
+        case .wiz: return [1, 0, 0, 0, 0.72, 0, 0, 0, 1]
+        case .yeelight: return [1, 0, 0, 0, 1, 0, 0, 0, 1]
+        }
+    }
+
+    // r, g, b: the colour wanted (0-1, linear). Splits it into a pure colour and how much white is mixed in,
+    // corrects the pure colour for this light's LEDs, and keeps it to two colour LEDs.
+    static func drive(r: Double, g: Double, b: Double, fix: [Double]?, kind: Light.Kind) -> Drive {
+        let high = max(r, g, b), low = min(r, g, b)
+        guard high > 0.0001, high - low > 0.0001 else { return Drive(rgb: [0, 0, 0], warm: 0, hue: 0, saturation: 0) }
+        let saturation = (high - low) / high
+        let pure = [(r - low) / (high - low), (g - low) / (high - low), (b - low) / (high - low)]
+        let hue = ColorSampler.hsv(pure[0], pure[1], pure[2]).0 * 360
+        let m = fix ?? typical(kind)
+        var led = (0..<3).map { row in max(0, m[row * 3] * pure[0] + m[row * 3 + 1] * pure[1] + m[row * 3 + 2] * pure[2]) }
+        let least = led.min() ?? 0
+        led = led.map { $0 - least }                        // two LEDs at most
+        let top = led.max() ?? 0
+        guard top > 0.0001 else { return Drive(rgb: [0, 0, 0], warm: 0, hue: hue, saturation: 0) }
+        led = led.map { $0 / top }
+        let shown = ColorSampler.hsv(led[0], led[1], led[2]).0 * 360
+        // Like the WiZ app: from full colour down to half saturation the white LED fades in;
+        // below half, the white is full and the colour fades out.
+        var warm = 0.0
+        if saturation >= 0.5 {
+            warm = 1 - (saturation - 0.5) * 2
+        } else {
+            warm = 1
+            led = led.map { $0 * saturation * 2 }
+        }
+        return Drive(rgb: led, warm: Int((warm * 128).rounded()), hue: shown, saturation: saturation)
     }
 }
 

@@ -530,22 +530,65 @@ struct AppIcon: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
+        let image = data.flatMap { UIImage(data: $0) }
+        let look = image.map { IconLook.of($0, key: app.package) }
         ZStack {
-            Color(hex: app.background)
-            if let data, let image = UIImage(data: data) {
-                if abs(image.size.width - image.size.height) < 2 {
+            // A logo with see-through parts gets a backdrop it shows up on: light behind a dark logo, dark behind a light one.
+            if let look, look.seeThrough {
+                Color(hex: look.dark ? 0xF4F2EE : (Self.isLight(app.background) ? 0x1C1C1E : app.background))
+            } else {
+                Color(hex: app.background)
+            }
+            if let image {
+                if abs(image.size.width - image.size.height) < 2, look?.seeThrough != true {
                     Image(uiImage: image).resizable().scaledToFill()
                 } else {
-                    Image(uiImage: image).resizable().scaledToFit().padding(size * 0.06)
+                    Image(uiImage: image).resizable().scaledToFit().padding(size * 0.1)
                 }
             } else {
                 Text(String(app.title.prefix(1)))
-                    .font(.system(size: size * 0.45, weight: .black, design: .rounded))
+                    .font(.system(size: size * 0.45, weight: .bold, design: .rounded))
                     .foregroundStyle(Color(hex: app.foreground))
             }
         }
         .frame(width: size, height: size)
         .clipShape(shape)
         .overlay(shape.strokeBorder(Color.black.opacity(0.06), lineWidth: 0.5))
+    }
+
+    private static func isLight(_ hex: UInt32) -> Bool {
+        let r = Double((hex >> 16) & 0xFF), g = Double((hex >> 8) & 0xFF), b = Double(hex & 0xFF)
+        return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6
+    }
+}
+
+// Whether an icon has see-through parts, and whether what's drawn is dark. Worked out once per app.
+@MainActor
+enum IconLook {
+    struct Look { let seeThrough: Bool; let dark: Bool }
+    private static var cache: [String: Look] = [:]
+
+    static func of(_ image: UIImage, key: String) -> Look {
+        if let known = cache[key] { return known }
+        var look = Look(seeThrough: false, dark: false)
+        let n = 32
+        var pixels = [UInt8](repeating: 0, count: n * n * 4)
+        if let cg = image.cgImage,
+           let context = CGContext(data: &pixels, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
+            var clear = 0, weight = 0.0, light = 0.0
+            for i in stride(from: 0, to: pixels.count, by: 4) {
+                let a = Double(pixels[i + 3]) / 255
+                if a < 0.5 { clear += 1 }
+                guard a > 0.1 else { continue }
+                let r = Double(pixels[i]) / 255 / a, g = Double(pixels[i + 1]) / 255 / a, b = Double(pixels[i + 2]) / 255 / a
+                light += (0.299 * r + 0.587 * g + 0.114 * b) * a
+                weight += a
+            }
+            look = Look(seeThrough: Double(clear) / Double(n * n) > 0.12, dark: weight > 0 && light / weight < 0.45)
+        }
+        cache[key] = look
+        return look
     }
 }

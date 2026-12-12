@@ -63,4 +63,7 @@ xcrun devicectl device install app --device "$UDID" "$APP" 2>&1 | tail -5 || fai
 xcrun devicectl device process launch --device "$UDID" com.petcat.tvremote 2>&1 | tail -3 \
   || echo "Installed. If it won't open: iPhone → Settings → General → VPN & Device Management → your Apple ID → Trust."
 
+date +%s > .last-install   # for auto-install.sh: counts the 7 days from here
 printf '\nDONE: "TV Remote" is on your iPhone home screen.\n'
+[ -f "$HOME/Library/LaunchAgents/com.petcat.tvremote.autoinstall.plist" ] \
+  || echo "Tip: so it never expires, let the Mac reinstall it by itself: bash ~/sony-tv/iphone/auto-install.sh on"

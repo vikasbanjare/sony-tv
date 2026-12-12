@@ -9,7 +9,7 @@ struct TVApp: Identifiable, Hashable {
     let foreground: UInt32
     var others: [String] = []   // other packages the same app ships as on some TVs
     var named: String? = nil    // or: an app on the TV whose name contains this
-    var id: String { title }
+    var id: String { package }
 
     // The main apps, in the order they're shown when the TV has them.
     static let known: [TVApp] = [
@@ -245,6 +245,17 @@ final class Bravia: ObservableObject {
             app.package = package
             found.append(app)
         }
+        // Then every other app on the TV, by name, leaving out settings, launchers and other system screens.
+        let taken = Set(found.map(\.package))
+        let skip = ["settings", "launcher", "setup", "tvhome", "com.android.", "com.google.android.tv.", "com.sony.dtv.tvx",
+                    "com.google.android.katniss", "com.google.android.backdrop"]
+        let rest = installed
+            .filter { package, name in
+                !taken.contains(package) && !skip.contains { package.lowercased().contains($0) || name.lowercased().contains($0) }
+            }
+            .sorted { $0.value.localizedCaseInsensitiveCompare($1.value) == .orderedAscending }
+            .map { TVApp(title: $0.value, package: $0.key, background: 0xFFFEFB, foreground: 0x2A2A2C) }
+        found += rest
         if !found.isEmpty { apps = found }
         for app in apps where logos[app.package] == nil {
             let square = (try? await helper.appIcon(app.package)) ?? nil
