@@ -427,6 +427,10 @@ struct SyncView: View {
                 .foregroundStyle(Theme.softText(scheme))
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            Toggle("Auto track", isOn: $sampler.autoTrack)
+                .font(.system(size: 14))
+                .foregroundStyle(Theme.softText(scheme))
+                .tint(Theme.green)
             Chip(title: sampler.looking ? "Finding…" : "Find TV again") { sampler.findAgain() }
                 .disabled(sampler.looking)
         }
@@ -438,7 +442,8 @@ struct SyncView: View {
         if let hint = sampler.hint { return hint + "." }
         if sampler.looking { return "Your TV flashes for two seconds so the camera can match it. Keep the iPhone still." }
         if sampler.lost { return "Tap the TV in the picture." }
-        return sampler.calibrated ? "Locked to your TV's screen and colours. Wrong place? Tap the TV." : "Wrong place? Tap the TV."
+        let follow = sampler.autoTrack ? " Following it as the iPhone moves." : ""
+        return (sampler.calibrated ? "Locked to your TV's screen and colours." : "Found the TV.") + follow + " Wrong place? Tap the TV."
     }
 
     // One light: a feathered tile in the colour it's showing, with its brightness.

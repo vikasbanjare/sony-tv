@@ -1,5 +1,4 @@
 import AVFoundation
-import CoreMotion
 import SwiftUI
 import UIKit
 import Vision
@@ -58,8 +57,10 @@ struct Smooth {
 //   - pure red, green and blue on this TV, as this camera sees them, give a 3 x 3 colour correction,
 //     so what's read is the colour the TV is showing, not the camera's idea of it. White too bright
 //     for the camera (burnt out)? It flashes again a little darker.
-// Then it zooms in on the TV. If the iPhone is moved (the gyro notices), it finds the TV again once it's
-// still. If the TV app can't be reached, it falls back to Apple's rectangle detection, and you can tap
+// Then it zooms in on the TV and, with Auto track on, follows it frame by frame (Vision object
+// tracking), so the outline stays on the screen when the iPhone moves; if the TV is lost it looks for it
+// again near where it was, and only flashes again if that fails. With Auto track off the outline stays
+// put. If the TV app can't be reached, it falls back to Apple's rectangle detection, and you can tap
 // the TV to pick it.
 final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     @Published private(set) var color = Color.black
@@ -82,10 +83,22 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     @Published private(set) var calibrated = false    // colours corrected by the TV's own flash
     @Published private(set) var frameSize = CGSize(width: 480, height: 640)
     @Published private(set) var hint: String?
+    // Follow the TV as the iPhone moves. Off: the outline stays where it was found.
+    @Published var autoTrack = UserDefaults.standard.object(forKey: "autoTrack") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(autoTrack, forKey: "autoTrack")
+            let on = autoTrack
+            queue.async {
+                self.tracking = on
+                self.trackRequest = nil
+                self.trackStartIn = on ? 2 : -1
+                self.misses = 0
+            }
+        }
+    }
 
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "lights.camera")
-    private let motion = CMMotionManager()
     private var configured = false
     private var camera: AVCaptureDevice?
     private var lastSent = Date.distantPast
@@ -104,7 +117,6 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     }
 
     func stop() {
-        motion.stopDeviceMotionUpdates()
         queue.async {
             if self.session.isRunning { self.session.stopRunning() }
             DispatchQueue.main.async { self.running = false }
@@ -118,7 +130,6 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self.running = self.session.isRunning
-                    self.watchMotion()
                     self.findAgain()
                 }
             }
@@ -157,9 +168,10 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         lost = false
         screen = nil
         hint = nil
-        reference = nil
         queue.async {
             self.quad = nil
+            self.trackRequest = nil
+            self.reacquiring = false
             self.correction = nil
             self.recording = false
             self.readMiddle = false
@@ -182,6 +194,8 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         queue.async {
             let z = self.zoomFactor
             self.quad = nil
+            self.trackRequest = nil
+            self.reacquiring = false
             self.readMiddle = false
             self.setZoom(1)
             self.wantRectangle = CGPoint(x: 0.5 + (point.x - 0.5) / z, y: 0.5 + (point.y - 0.5) / z)
@@ -301,12 +315,17 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
             corners = found.map { CGPoint(x: 0.5 + ($0.x - 0.5) * applied, y: 0.5 + ($0.y - 0.5) * applied) }
         }
         quad = corners
+        reacquiring = false
+        reacquireFails = 0
+        misses = 0
+        trackRequest = nil
+        trackStartIn = tracking ? 4 : -1        // let the zoom settle, then start following
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 self.screen = corners
                 self.looking = false
                 self.lost = false
-                self.reference = self.motion.deviceMotion?.attitude
+                if self.hint == "Lost the TV. Looking for it again" { self.hint = nil }
             }
         }
     }
@@ -331,9 +350,22 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     private var readMiddle = false               // not found: read the middle of the picture
     private var frames: [[Float]] = []
     private var wantRectangle: CGPoint?          // (-1, -1): the best rectangle anywhere
+    private var lostQuad: [CGPoint]?             // the outline (unzoomed) while looking for it again
     private var rectangleWait = 0
     private var zoomFactor: CGFloat = 1
     private var frameNote = CGSize.zero
+
+    // Following the TV (on the camera queue).
+    private let sequence = VNSequenceRequestHandler()
+    private var tracking = UserDefaults.standard.object(forKey: "autoTrack") as? Bool ?? true
+    private var trackRequest: VNTrackObjectRequest?
+    private var trackBox = CGRect.zero           // the box being followed, top-down 0-1
+    private var trackStartIn = -1                // frames until tracking starts; -1: not waiting
+    private var trackTick = 0
+    private var misses = 0
+    private var reacquiring = false
+    private var reacquireFails = 0
+    private var lastPublished = Date.distantPast
 
     // The colour (linear light) of each cell of one frame: r, g, b per cell.
     private func grid(_ bytes: UnsafeMutablePointer<UInt8>, row: Int, width: Int, height: Int) -> [Float] {
@@ -454,6 +486,16 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         }
         if let winner {
             lock(winner)
+        } else if reacquiring, let last = lostQuad {
+            // Not found near where it was: keep the old outline, and after a few tries flash again.
+            reacquiring = false
+            reacquireFails += 1
+            if reacquireFails >= 3 {
+                reacquireFails = 0
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.findAgain() } }
+            } else {
+                lock(last)
+            }
         } else if !anywhere {
             lock([CGPoint(x: point.x - 0.2, y: point.y - 0.08), CGPoint(x: point.x + 0.2, y: point.y - 0.08),
                   CGPoint(x: point.x + 0.2, y: point.y + 0.08), CGPoint(x: point.x - 0.2, y: point.y + 0.08)])
@@ -485,37 +527,68 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
 
     // MARK: Moving the iPhone
 
-    @MainActor private var reference: CMAttitude?
-    @MainActor private var shifted = false
-    @MainActor private var stillFor = 0.0
 
-    // Turned more than a couple of degrees since the TV was found: find it again once it's still.
-    @MainActor
-    private func watchMotion() {
-        guard motion.isDeviceMotionAvailable, !motion.isDeviceMotionActive else { return }
-        motion.deviceMotionUpdateInterval = 0.1
-        motion.startDeviceMotionUpdates(to: .main) { [weak self] data, _ in
-            guard let self, let data else { return }
-            MainActor.assumeIsolated {
-                guard let reference = self.reference, !self.looking else { return }
-                let now = data.attitude.copy() as! CMAttitude
-                now.multiply(byInverseOf: reference)
-                let turned = 2 * acos(min(1, abs(now.quaternion.w))) * 180 / .pi
-                let rate = data.rotationRate
-                if turned > 2.5 { self.shifted = true; self.hint = "Moved. Finding the TV again when it's still" }
-                guard self.shifted else { return }
-                if abs(rate.x) + abs(rate.y) + abs(rate.z) > 0.08 {
-                    self.stillFor = 0
-                } else {
-                    self.stillFor += 0.1
-                    if self.stillFor >= 1 {
-                        self.shifted = false
-                        self.stillFor = 0
-                        self.findAgain()
-                    }
-                }
-            }
+    // MARK: Following the TV
+
+    // Moves the outline with the TV, every other frame. Lost for about half a second: looks for the
+    // TV's rectangle again near where it was (unzoomed), keeping the colour correction.
+    private func follow(_ pixels: CVPixelBuffer) {
+        guard let current = quad else { return }
+        if trackStartIn > 0 { trackStartIn -= 1; return }
+        if trackStartIn == 0 || trackRequest == nil {
+            trackStartIn = -1
+            let box = Self.bounds(current)
+            trackBox = box
+            let seed = VNDetectedObjectObservation(boundingBox: CGRect(x: box.minX, y: 1 - box.maxY,
+                                                                       width: box.width, height: box.height))
+            let request = VNTrackObjectRequest(detectedObjectObservation: seed)
+            request.trackingLevel = .accurate
+            trackRequest = request
+            return
         }
+        trackTick += 1
+        guard trackTick % 2 == 0, let request = trackRequest else { return }
+        try? sequence.perform([request], on: pixels, orientation: .up)
+        guard let result = request.results?.first as? VNDetectedObjectObservation else { misses += 2; return lostCheck() }
+        request.inputObservation = result
+        guard result.confidence >= 0.4 else { misses += 2; return lostCheck() }
+        misses = 0
+        let seen = CGRect(x: result.boundingBox.minX, y: 1 - result.boundingBox.maxY,
+                          width: result.boundingBox.width, height: result.boundingBox.height)
+        // Glide towards what was seen, ignoring sub-pixel jitter.
+        let old = trackBox
+        let k: CGFloat = 0.5
+        let box = CGRect(x: old.minX + (seen.minX - old.minX) * k, y: old.minY + (seen.minY - old.minY) * k,
+                         width: old.width + (seen.width - old.width) * k, height: old.height + (seen.height - old.height) * k)
+        guard abs(box.midX - old.midX) + abs(box.midY - old.midY) + abs(box.width - old.width) > 0.003,
+              old.width > 0, old.height > 0 else { return }
+        let moved = current.map { p in
+            CGPoint(x: box.minX + (p.x - old.minX) / old.width * box.width,
+                    y: box.minY + (p.y - old.minY) / old.height * box.height)
+        }
+        trackBox = box
+        quad = moved
+        // Drifted off the picture: find it again.
+        if moved.contains(where: { $0.x < -0.05 || $0.x > 1.05 || $0.y < -0.05 || $0.y > 1.05 }) { misses = 99; return lostCheck() }
+        guard Date().timeIntervalSince(lastPublished) > 1.0 / 20 else { return }
+        lastPublished = Date()
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.screen = moved } }
+    }
+
+    private func lostCheck() {
+        guard misses >= 30, !reacquiring, let current = quad else { return }
+        // Back to no zoom, then look for the rectangle where the TV was.
+        let z = zoomFactor
+        let unzoomed = current.map { CGPoint(x: 0.5 + ($0.x - 0.5) / z, y: 0.5 + ($0.y - 0.5) / z) }
+        let box = Self.bounds(unzoomed)
+        reacquiring = true
+        lostQuad = unzoomed
+        trackRequest = nil
+        misses = 0
+        setZoom(1)
+        wantRectangle = CGPoint(x: min(0.95, max(0.05, box.midX)), y: min(0.95, max(0.05, box.midY)))
+        rectangleWait = 4
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.hint = "Lost the TV. Looking for it again" } }
     }
 
     // MARK: Each frame
@@ -544,6 +617,8 @@ final class ColorSampler: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
             findRectangle(point, frame: grid(bytes, row: row, width: width, height: height), pixels: pixels)
             return
         }
+        guard quad != nil || readMiddle else { return }
+        if tracking, quad != nil { follow(pixels) }
         guard quad != nil || readMiddle else { return }
         read(bytes, row: row, width: Double(width), height: Double(height))
     }
