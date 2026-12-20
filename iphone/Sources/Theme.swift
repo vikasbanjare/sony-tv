@@ -73,7 +73,7 @@ extension View {
     func glass(_ radius: CGFloat) -> some View { modifier(Frost(radius: radius)) }
 }
 
-// A soft slider: a pale capsule track, a green fill and a white knob. Tap or drag anywhere on it;
+// A slider in the iOS style: a thin track, the level filled in, a white knob. Tap or drag anywhere on it;
 // a light tick every 10%. Changes as you drag.
 @MainActor
 struct SoftSlider: View {
@@ -84,23 +84,23 @@ struct SoftSlider: View {
 
     var body: some View {
         GeometryReader { geo in
-            let knob: CGFloat = 30
+            let knob: CGFloat = 26
             let span = CGFloat(range.upperBound - range.lowerBound)
             let f = CGFloat(min(max(value, range.lowerBound), range.upperBound) - range.lowerBound) / span
             let x = knob / 2 + (geo.size.width - knob) * f
             ZStack(alignment: .leading) {
+                // Like the iOS slider: a thin system track, the tint filled in, a white knob.
                 Capsule()
-                    .fill(scheme == .dark ? Color.white.opacity(0.08) : Color(hex: 0x2A2A2C).opacity(0.07))
-                    .frame(height: 10)
+                    .fill(Color(uiColor: .tertiarySystemFill))
+                    .frame(height: 6)
                 Capsule()
-                    .fill(LinearGradient(colors: [Color(hex: 0x7DD88A), Theme.green], startPoint: .leading, endPoint: .trailing))
-                    .frame(width: max(10, x + 5), height: 10)
-                    .shadow(color: Theme.green.opacity(0.35), radius: 6, y: 2)
+                    .fill(Theme.softText(scheme))
+                    .frame(width: max(6, x), height: 6)
                 Circle()
-                    .fill(Color(hex: 0xFFFEFB))
+                    .fill(Color.white)
                     .frame(width: knob, height: knob)
-                    .overlay(Circle().strokeBorder(.black.opacity(0.05), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                    .shadow(color: .black.opacity(0.12), radius: 0.5, y: 0.5)
+                    .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
                     .scaleEffect(dragging ? 1.12 : 1)
                     .offset(x: x - knob / 2)
             }
@@ -195,9 +195,10 @@ extension Color {
 extension Theme {
     static let green = Color(hex: 0x43B257)
     static let pink = Color(hex: 0xEF5A92)
-    static func softFill(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0x1C1D1F) : Color(hex: 0xFFFEFB) }
-    static func softText(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0xEDEDED) : Color(hex: 0x2A2A2C) }
-    static func softGrey(_ s: ColorScheme) -> Color { s == .dark ? Color(hex: 0x7C7E80) : Color(hex: 0xA3A5A6) }
+    // Apple's own system colours, so light and dark both look native.
+    static func softFill(_ s: ColorScheme) -> Color { Color(uiColor: .secondarySystemGroupedBackground) }
+    static func softText(_ s: ColorScheme) -> Color { Color(uiColor: .label) }
+    static func softGrey(_ s: ColorScheme) -> Color { Color(uiColor: .secondaryLabel) }
 }
 
 // A warm white page with two faint glows (lavender top left, peach top right); near black in dark mode.
@@ -207,15 +208,9 @@ struct DotPage: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        let dark = scheme == .dark
-        ZStack {
-            (dark ? Color(hex: 0x0E0F10) : Color(hex: base))
-            RadialGradient(colors: [Color(hex: 0xDCCFF5).opacity(dark ? 0.14 : 0.55), .clear],
-                           center: UnitPoint(x: 0.05, y: 0.0), startRadius: 0, endRadius: 420)
-            RadialGradient(colors: [Color(hex: 0xFAD9C4).opacity(dark ? 0.10 : 0.5), .clear],
-                           center: UnitPoint(x: 1.0, y: 0.08), startRadius: 0, endRadius: 360)
-        }
-        .ignoresSafeArea()
+        // The plain system page, like Settings or Home: no glows, so the glass controls stand out.
+        Color(uiColor: .systemGroupedBackground)
+            .ignoresSafeArea()
     }
 }
 
@@ -226,16 +221,10 @@ struct Soft: ViewModifier {
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
+        // A plain system card, like a Settings group: content sits on these, glass floats above.
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let light = scheme != .dark
         content
             .background(shape.fill(fill ?? AnyShapeStyle(Theme.softFill(scheme))))
-            .overlay(shape.strokeBorder(.white.opacity(light ? 0.85 : 0.05), lineWidth: 8).blur(radius: 8).clipShape(shape))
-            .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(light ? 1 : 0.12), .clear],
-                                                       startPoint: .top, endPoint: .center), lineWidth: 1))
-            .overlay(shape.strokeBorder(.black.opacity(light ? 0.035 : 0), lineWidth: 0.5))
-            .shadow(color: .black.opacity(light ? 0.04 : 0.35), radius: 2, y: 1)
-            .shadow(color: Color(hex: 0x4A3B2A).opacity(light ? 0.07 : 0), radius: 16, y: 8)
     }
 }
 
@@ -251,13 +240,11 @@ struct Feather: View {
     var radius: CGFloat = 40
 
     var body: some View {
+        // The colour, calm: a soft tint of it on the system card.
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         shape
-            .fill(RadialGradient(colors: [centre, edge], center: UnitPoint(x: 0.4, y: 0.62), startRadius: 0, endRadius: 140))
-            .overlay(shape.strokeBorder(.white.opacity(0.9), lineWidth: 12).blur(radius: 10).clipShape(shape))
-            .overlay(shape.strokeBorder(Color(hex: 0xFFF4C4).opacity(0.7), lineWidth: 3).blur(radius: 2)
-                .mask { LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center) }.clipShape(shape))
-            .shadow(color: centre.opacity(0.22), radius: 18, y: 10)
+            .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            .overlay(shape.fill(centre.opacity(0.24)))
     }
 }
 
@@ -275,28 +262,12 @@ struct SoftCircle: View {
             action()
         } label: {
             Image(systemName: symbol)
-                .font(.system(size: size * 0.3))
+                .font(.system(size: size * 0.32, weight: .medium))
                 .foregroundStyle(tint ?? Theme.softText(scheme))
                 .frame(width: size, height: size)
-                .soft(size / 2)
+                .contentShape(Circle())
+                .glass(size / 2)
         }
         .buttonStyle(Pressable())
-    }
-}
-
-// The pastel wash behind the remote's lower half: lavender, rose, butter, then green.
-struct Wash: View {
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        LinearGradient(stops: [
-            .init(color: Color(hex: 0xD9C7EE).opacity(0), location: 0),
-            .init(color: Color(hex: 0xD9C7EE), location: 0.14),
-            .init(color: Color(hex: 0xE9C9C4), location: 0.36),
-            .init(color: Color(hex: 0xE6DCA6), location: 0.56),
-            .init(color: Color(hex: 0x8FCF8A), location: 0.8),
-            .init(color: Color(hex: 0x4FAE5C), location: 1),
-        ], startPoint: .top, endPoint: .bottom)
-        .opacity(scheme == .dark ? 0.75 : 1)
-        .ignoresSafeArea()
     }
 }

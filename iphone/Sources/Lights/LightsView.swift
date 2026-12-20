@@ -1,10 +1,12 @@
 import SwiftUI
 import UIKit
 
-// Your lights, in the soft look: a dotted pale page, a teal Sync with TV pill, a soft card of feathered
-// tiles (green and pink when on, grey when off; tap to switch, hold for more), then Brightness and Colour.
+// Your lights, in Apple's style: a large title, Sync with TV on glass, a card of lamp tiles (tinted green
+// or blue when on, plain when off; tap to switch, hold for more), then Brightness and Colour.
 @MainActor
 struct LightsView: View {
+    // false when it is a tab: no back button, a large title instead.
+    var showsBack = true
     @StateObject private var bus = LightBus()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -61,7 +63,11 @@ struct LightsView: View {
     // Back on the left; scan again and how to add lights on the right.
     private var topRow: some View {
         HStack(spacing: 12) {
-            SoftCircle(symbol: "chevron.left") { dismiss() }
+            if showsBack {
+                SoftCircle(symbol: "chevron.left") { dismiss() }
+            } else {
+                Text("Lights").font(.largeTitle.bold()).foregroundStyle(Theme.softText(scheme))
+            }
             Spacer()
             SoftCircle(symbol: "arrow.triangle.2.circlepath") { Task { await bus.scan() } }
                 .disabled(bus.scanning)
@@ -78,25 +84,22 @@ struct LightsView: View {
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Sync with TV").font(.system(size: 19)).tracking(-0.4)
-                    Text("Lights follow the screen").font(.system(size: 13)).opacity(0.85)
+                    Text("Sync with TV").font(.headline)
+                    Text("Lights follow the screen").font(.subheadline).foregroundStyle(Theme.softGrey(scheme))
                 }
                 Spacer()
                 Text("Start")
-                    .font(.system(size: 15))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
                     .padding(.horizontal, 20)
-                    .frame(height: 42)
-                    .background(Capsule().fill(.white.opacity(0.28)))
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.5), lineWidth: 0.8))
+                    .frame(height: 40)
+                    .background(Capsule().fill(Theme.green))
             }
-            .foregroundStyle(.white)
-            .padding(.leading, 24)
-            .padding(.trailing, 16)
-            .frame(height: 84)
-            .background(Capsule().fill(RadialGradient(colors: [Color(hex: 0x3F9671), Color(hex: 0x7DB89C), Color(hex: 0xCFE4D9)],
-                                                      center: UnitPoint(x: 0.3, y: 0.55), startRadius: 0, endRadius: 260)))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 6).blur(radius: 6).clipShape(Capsule()))
-            .shadow(color: Color(hex: 0x3F9671).opacity(0.25), radius: 16, y: 10)
+            .foregroundStyle(Theme.softText(scheme))
+            .padding(.leading, 22)
+            .padding(.trailing, 14)
+            .frame(height: 76)
+            .glass(38)
             .opacity(bus.lights.isEmpty ? 0.5 : 1)
         }
         .buttonStyle(Pressable())
@@ -109,7 +112,7 @@ struct LightsView: View {
         return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Lights").font(.system(size: 22)).tracking(-0.6).foregroundStyle(Theme.softText(scheme))
+                    Text("Lamps").font(.title3.weight(.semibold)).foregroundStyle(Theme.softText(scheme))
                     Text(bus.lights.isEmpty ? (bus.scanning ? "Looking on your Wi-Fi…" : "None found yet")
                                             : "\(onCount) of \(bus.lights.count) on")
                         .font(.system(size: 13))
@@ -128,9 +131,7 @@ struct LightsView: View {
                 }
             }
         }
-        .padding(14)
-        .padding(.top, 6)
-        .soft(44)
+        .padding(.top, 8)
     }
 
     // On: a feathered green or pink tile with the brightness; off: a plain soft tile.
@@ -140,9 +141,8 @@ struct LightsView: View {
             bus.setPower(light, !light.on)
         } label: {
             VStack(alignment: .leading) {
-                Text(light.on ? "\(brightness)" : "Off")
-                    .font(.system(size: light.on ? 44 : 26, weight: .thin))
-                    .tracking(-1.5)
+                Text(light.on ? "\(brightness)%" : "Off")
+                    .font(.system(size: 28, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                 Spacer(minLength: 6)
                 HStack(alignment: .bottom) {
@@ -154,18 +154,17 @@ struct LightsView: View {
                     Image(systemName: "power").font(.system(size: 14, weight: .medium))
                 }
             }
-            .foregroundStyle(light.on ? Color(hex: 0x23302A) : Theme.softGrey(scheme))
+            .foregroundStyle(light.on ? Theme.softText(scheme) : Theme.softGrey(scheme))
             .padding(16)
-            .frame(maxWidth: .infinity, minHeight: 150, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
             .background {
                 if light.on {
-                    Feather(centre: pink ? Theme.pink : Color(hex: 0x38963A),
-                            edge: pink ? Color(hex: 0xFDEBF1) : Color(hex: 0xEEF5E4))
+                    Feather(centre: pink ? Color(hex: 0x4A78E0) : Theme.green, edge: .clear, radius: 28)
                 } else {
-                    RoundedRectangle(cornerRadius: 40, style: .continuous).fill(.clear).soft(40)
+                    RoundedRectangle(cornerRadius: 28, style: .continuous).fill(.clear).soft(28)
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
         }
         .buttonStyle(Pressable())
         .contextMenu {

@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-// The remote in the soft look, kept short: status, Lights and Power at the top; the volume with − and +;
-// the touch pad in the middle (swipe to move, tap for OK); Back and Home on the pastel wash; then
-// rewind / play-pause / forward, Mute and More (Input, Options, typing, settings). Your apps sit in a row above the pad.
+// The remote, in Apple's own style: a large title and Power, your apps, the touch pad (swipe to move,
+// tap for OK), a row of glass buttons (Back, Home, playback, More), then the volume. Remote and Lights
+// are tabs in the system tab bar, which is Liquid Glass on iOS 26.
 @MainActor
 struct RemoteView: View {
     @EnvironmentObject private var tv: Bravia
@@ -11,69 +11,18 @@ struct RemoteView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var showSetup = false
     @State private var showKeyboard = false
-    @State private var showLights = false
     // Your arrangement of the apps row: packages moved to the front (in order) and packages hidden.
     @AppStorage("appsFront") private var front = ""
     @AppStorage("appsHidden") private var hidden = ""
 
     var body: some View {
-        ZStack {
-            DotPage()
-            GeometryReader { geo in
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    Wash().frame(height: geo.size.height * 0.5)
-                }
-            }
-            .ignoresSafeArea()
-
-            VStack(spacing: 14) {
-                header
-                if case .failed(let text) = tv.state {
-                    Text(text)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.softGrey(scheme))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                volume
-                if !rowApps.isEmpty { appsRow }
-                Clickpad { tv.press($0) }
-                    .frame(maxWidth: .infinity, maxHeight: 320)
-                    .frame(maxHeight: .infinity)
-                HStack(spacing: 12) {
-                    tile("Back", symbol: "chevron.left", key: .back)
-                    tile("Home", symbol: "house", key: .home)
-                }
-                bottomBar
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 6)
-            .padding(.bottom, 6)
-
-            if let notice = tv.notice {
-                VStack {
-                    Spacer()
-                    Text(notice)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.softText(scheme))
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .soft(18)
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 100)
-                }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+        // Apple's own tab bar: on iOS 26 it is Liquid Glass and floats over the page.
+        TabView {
+            Tab("Remote", systemImage: "appletvremote.gen4.fill") { remote }
+            Tab("Lights", systemImage: "lightbulb.2.fill") { LightsView(showsBack: false) }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tv.notice)
         .sheet(isPresented: $showSetup) {
             SetupView().environmentObject(tv)
-        }
-        .sheet(isPresented: $showLights) {
-            LightsView()
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(38)
         }
         .sheet(isPresented: $showKeyboard) {
             KeyboardView()
@@ -91,23 +40,64 @@ struct RemoteView: View {
         }
     }
 
-    // Just the status (tap for settings), Lights and Power.
-    private var header: some View {
-        HStack(spacing: 10) {
-            Button { showSetup = true } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(tv.state == .on ? Theme.green : Theme.softGrey(scheme)).frame(width: 7, height: 7)
-                    Text("TV " + statusText.lowercased()).font(.system(size: 14)).foregroundStyle(Theme.softText(scheme))
+    // The plain system page; the pad is a card on it and every control floats on it as glass.
+    private var remote: some View {
+        ZStack {
+            DotPage()
+            VStack(spacing: 16) {
+                header
+                if case .failed(let text) = tv.state {
+                    Text(text)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.softGrey(scheme))
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .soft(18)
+                if !rowApps.isEmpty { appsRow }
+                Clickpad { tv.press($0) }
+                    .frame(maxWidth: .infinity, maxHeight: 340)
+                    .frame(maxHeight: .infinity)
+                buttons
+                volume
             }
-            .buttonStyle(Pressable())
+            .padding(.horizontal, 20)
+            .padding(.top, 6)
+            .padding(.bottom, 12)
+
+            if let notice = tv.notice {
+                VStack {
+                    Spacer()
+                    Text(notice)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.softText(scheme))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .glass(18)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 90)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: tv.notice)
+    }
+
+    // A large title like Apple's own apps, the TV's state under it (tap for settings), and Power.
+    private var header: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Button { showSetup = true } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Circle().fill(tv.state == .on ? Theme.green : Theme.softGrey(scheme)).frame(width: 7, height: 7)
+                        Text("TV " + statusText.lowercased()).font(.subheadline).foregroundStyle(Theme.softGrey(scheme))
+                    }
+                    Text("BRAVIA").font(.largeTitle.bold()).foregroundStyle(Theme.softText(scheme))
+                }
+            }
+            .buttonStyle(.plain)
             Spacer()
-            SoftCircle(symbol: "lightbulb", size: 46) { showLights = true }
-                .accessibilityLabel("Lights")
-            SoftCircle(symbol: "power", size: 46, tint: tv.state == .on ? Theme.green : nil) { tv.power() }
+            SoftCircle(symbol: "power", size: 48, tint: tv.state == .on ? Theme.green : nil) { tv.power() }
+                .accessibilityLabel("Power")
         }
     }
 
@@ -121,90 +111,68 @@ struct RemoteView: View {
         }
     }
 
-    // The volume as a big thin number with a grey leading zero; hold − or + to keep going.
+    // Back, Home, rewind / play-pause / forward, Mute and More: one row of glass.
+    private var buttons: some View {
+        GlassRow {
+            HStack(spacing: 10) {
+                SoftCircle(symbol: "chevron.left", size: 54) { tv.press(.back) }
+                    .accessibilityLabel("Back")
+                SoftCircle(symbol: "house", size: 54) { tv.press(.home) }
+                    .accessibilityLabel("Home")
+                HStack(spacing: 0) {
+                    RepeatButton(symbol: "backward.fill", width: 40, height: 54) { tv.press(.rewind) }
+                    Button {
+                        haptic(.medium)
+                        tv.playPause()
+                    } label: {
+                        Image(systemName: tv.playing ? "pause.fill" : "play.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(Theme.softText(scheme))
+                            .frame(width: 40, height: 54)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(Pressable())
+                    RepeatButton(symbol: "forward.fill", width: 40, height: 54) { tv.press(.forward) }
+                }
+                .padding(.horizontal, 6)
+                .glass(27)
+                .frame(maxWidth: .infinity)
+                moreMenu
+            }
+        }
+    }
+
+    // Volume in one glass capsule: mute, − (hold to repeat), slide anywhere, the level, +.
     private var volume: some View {
         let value = tv.volume
-        let digits = value.map { String($0) } ?? "--"
-        let lead = value.map { $0 >= 100 ? "" : $0 >= 10 ? "0" : "00" } ?? "0"
-        let fill = Theme.softFill(scheme)
-        return VStack(spacing: 2) {
-            HStack(spacing: 12) {
-                (Text(lead).foregroundStyle(Theme.softGrey(scheme).opacity(0.55))
-                    + Text(digits).foregroundStyle(tv.muted ? Theme.softGrey(scheme) : Theme.softText(scheme)))
-                    .font(.system(size: 58, weight: .thin))
-                    .monospacedDigit()
-                    .tracking(-3)
-                    .lineLimit(1)
-                    .contentTransition(.numericText())
-                    .animation(.snappy, value: value)
-                Spacer()
-                RepeatButton(symbol: "minus", width: 52, height: 52) { tv.stepVolume(-1) }.soft(26, fill: fill)
-                RepeatButton(symbol: "plus", width: 52, height: 52) { tv.stepVolume(1) }.soft(26, fill: fill)
-            }
-            // Slide to set the volume fast: anywhere on the bar, as quickly as you like.
-            HStack(spacing: 10) {
-                Image(systemName: "speaker.fill").font(.system(size: 11)).foregroundStyle(Theme.softGrey(scheme))
-                SoftSlider(value: Binding(get: { tv.volume ?? 0 }, set: { tv.setVolume($0) }))
-                Image(systemName: "speaker.wave.3.fill").font(.system(size: 11)).foregroundStyle(Theme.softGrey(scheme))
-            }
-            .opacity(value == nil ? 0.4 : 1)
-            .disabled(value == nil)
-        }
-    }
-
-    // A see-through tile on the wash: a round icon and the name.
-    private func tile(_ title: String, symbol: String, key: RemoteKey) -> some View {
-        Button {
-            haptic(.medium)
-            tv.press(key)
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
+        return HStack(spacing: 4) {
+            Button {
+                haptic()
+                tv.press(.mute)
+            } label: {
+                Image(systemName: tv.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .font(.system(size: 15))
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(.white.opacity(0.28)))
-                    .overlay(Circle().strokeBorder(.white.opacity(0.55), lineWidth: 0.8))
-                Text(title).font(.system(size: 18))
-                Spacer(minLength: 0)
+                    .foregroundStyle(tv.muted ? Theme.green : Theme.softGrey(scheme))
+                    .frame(width: 40, height: 56)
+                    .contentShape(Rectangle())
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .frame(height: 66)
-            .background(RoundedRectangle(cornerRadius: 33, style: .continuous).fill(.white.opacity(0.18)))
-            .overlay(RoundedRectangle(cornerRadius: 33, style: .continuous).strokeBorder(.white.opacity(0.4), lineWidth: 0.8))
-            .contentShape(RoundedRectangle(cornerRadius: 33, style: .continuous))
+            .buttonStyle(Pressable())
+            .accessibilityLabel(tv.muted ? "Unmute" : "Mute")
+            RepeatButton(symbol: "minus", width: 36, height: 56) { tv.stepVolume(-1) }
+            SoftSlider(value: Binding(get: { tv.volume ?? 0 }, set: { tv.setVolume($0) }))
+                .opacity(value == nil ? 0.4 : 1)
+                .disabled(value == nil)
+            Text(value.map { "\($0)" } ?? "--")
+                .font(.system(size: 16, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.softText(scheme))
+                .contentTransition(.numericText())
+                .animation(.snappy, value: value)
+                .frame(width: 30)
+            RepeatButton(symbol: "plus", width: 36, height: 56) { tv.stepVolume(1) }
         }
-        .buttonStyle(Pressable())
-    }
-
-    // Rewind / play-pause / forward on pale green glass, then Mute and More.
-    private var bottomBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 0) {
-                RepeatButton(symbol: "backward.fill", width: 56, height: 62) { tv.press(.rewind) }
-                    .frame(maxWidth: .infinity)
-                Button {
-                    haptic(.medium)
-                    tv.playPause()
-                } label: {
-                    Image(systemName: tv.playing ? "pause.fill" : "play.fill")
-                        .font(.system(size: 17))
-                        .foregroundStyle(.white)
-                        .frame(width: 50, height: 50)
-                        .background(Circle().fill(LinearGradient(colors: [Color(hex: 0x6DD07A), Theme.green],
-                                                                 startPoint: .top, endPoint: .bottom)))
-                        .shadow(color: Theme.green.opacity(0.45), radius: 8, y: 3)
-                }
-                .buttonStyle(Pressable())
-                RepeatButton(symbol: "forward.fill", width: 56, height: 62) { tv.press(.forward) }
-                    .frame(maxWidth: .infinity)
-            }
-            .frame(height: 62)
-            .modifier(PillGlass())
-            SoftCircle(symbol: tv.muted ? "speaker.slash.fill" : "speaker.slash", size: 62,
-                       tint: tv.muted ? Theme.green : nil) { tv.press(.mute) }
-            moreMenu
-        }
+        .padding(.horizontal, 8)
+        .glass(28)
     }
 
     // The apps row in your order: the ones you moved to the front first, then the rest; hidden ones left out.
@@ -286,25 +254,23 @@ struct RemoteView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 19))
+                .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(Theme.softText(scheme))
-                .frame(width: 62, height: 62)
-                .soft(31, fill: Theme.softFill(scheme))
+                .frame(width: 54, height: 54)
+                .glass(27)
         }
     }
 
 }
 
-// Pale green glass for the playback pill (real Liquid Glass on iOS 26).
-struct PillGlass: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
+// Groups glass shapes so iOS 26 can blend them as they move, like Control Center. Older iOS: as is.
+struct GlassRow<Content: View>: View {
+    @ViewBuilder var content: Content
+    var body: some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.tint(Color(hex: 0xCDEFC4).opacity(0.6)).interactive(), in: Capsule())
+            GlassEffectContainer(spacing: 10) { content }
         } else {
             content
-                .background(Capsule().fill(Color(hex: 0xE4F4DF).opacity(0.85)))
-                .overlay(Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1))
         }
     }
 }

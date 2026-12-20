@@ -8,7 +8,7 @@ struct SetupView: View {
     @State private var host = ""
     @State private var key = ""
     @State private var testing = false
-    @AppStorage("appearance") private var appearance = "light"
+    @AppStorage("appearance") private var appearance = "system"
 
     var body: some View {
         NavigationStack {
