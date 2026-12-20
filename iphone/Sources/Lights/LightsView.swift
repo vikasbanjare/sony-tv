@@ -1,11 +1,12 @@
 import SwiftUI
 import UIKit
 
-// Your lights, in Apple's style: a large title, Sync with TV on glass, a card of lamp tiles (tinted green
-// or blue when on, plain when off; tap to switch, hold for more), then Brightness and Colour.
+// Your lights: a large title with how many are on, "Follow the TV" on glass, scenes, a 2×2 grid of
+// lamp tiles (a glowing colour with the brightness in dots when on, a plain slab when off; tap to switch,
+// hold for more), then Brightness on a dotted slider, and Colour.
 @MainActor
 struct LightsView: View {
-    // false when it is a tab: no back button, a large title instead.
+    // false when it is a tab: no back button.
     var showsBack = true
     @StateObject private var bus = LightBus()
     @Environment(\.dismiss) private var dismiss
@@ -13,6 +14,7 @@ struct LightsView: View {
     @State private var brightness = 80        // percent, 10-100
     @State private var hue = 28.0             // degrees
     @State private var white: Int?            // a white (kelvin) instead of a colour
+    @State private var scene: String?
     @State private var syncing = false
     @State private var showColour = false
     @State private var showHelp = false
@@ -23,10 +25,11 @@ struct LightsView: View {
         ZStack {
             DotPage()
             ScrollView {
-                VStack(spacing: 16) {
+                VStack(spacing: 14) {
                     topRow
                     syncPill
-                    lightsCard
+                    if !bus.lights.isEmpty { scenes }
+                    grid
                     if !bus.lights.isEmpty {
                         brightnessRow
                         colourRow
@@ -39,14 +42,14 @@ struct LightsView: View {
                              + "Yeelight lamps: in the Yeelight app, open the lamp → Settings → turn on \"LAN Control\". "
                              + "Lights only work on the same Wi-Fi as this iPhone.")
                             .font(.system(size: 12))
-                            .foregroundStyle(Theme.softGrey(scheme))
+                            .foregroundStyle(Look.mute(scheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 6)
                     }
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 24)
-                .padding(.bottom, 40)
+                .padding(.horizontal, 20)
+                .padding(.top, 6)
+                .padding(.bottom, 24)
             }
             .scrollIndicators(.hidden)
         }
@@ -60,115 +63,166 @@ struct LightsView: View {
 
     // MARK: Pieces
 
-    // Back on the left; scan again and how to add lights on the right.
+    private var onCount: Int { bus.lights.filter(\.on).count }
+
+    // "Lights / 3 of 4 on"; scan again and how to add lights on the right.
     private var topRow: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .center, spacing: 10) {
             if showsBack {
-                SoftCircle(symbol: "chevron.left") { dismiss() }
-            } else {
-                Text("Lights").font(.largeTitle.bold()).foregroundStyle(Theme.softText(scheme))
+                SoftCircle(symbol: "chevron.left", size: 48) { dismiss() }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Lights")
+                    .font(.system(size: 36, weight: .light))
+                    .tracking(-1.1)
+                    .foregroundStyle(Look.ink(scheme))
+                Text(bus.lights.isEmpty ? (bus.scanning ? "Looking on your Wi-Fi…" : "None found yet")
+                                        : "\(onCount) of \(bus.lights.count) on")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Look.mute(scheme))
+                    .contentTransition(.numericText())
             }
             Spacer()
-            SoftCircle(symbol: "arrow.triangle.2.circlepath") { Task { await bus.scan() } }
+            SoftCircle(symbol: "arrow.triangle.2.circlepath", size: 48) { Task { await bus.scan() } }
                 .disabled(bus.scanning)
                 .opacity(bus.scanning ? 0.5 : 1)
-            SoftCircle(symbol: "plus") { withAnimation(.snappy) { showHelp.toggle() } }
+                .accessibilityLabel("Look for lights again")
+            SoftCircle(symbol: "plus", size: 48) { withAnimation(.snappy) { showHelp.toggle() } }
+                .accessibilityLabel("How to add lights")
         }
+        .frame(minHeight: 70)
     }
 
-    // Teal pill: start the TV sync.
+    // A glass pill: the lights follow the colours on the TV.
     private var syncPill: some View {
         Button {
             haptic(.medium)
             syncing = true
         } label: {
-            HStack {
+            HStack(spacing: 14) {
+                Image(systemName: "tv").font(.system(size: 20, weight: .light))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Sync with TV").font(.headline)
-                    Text("Lights follow the screen").font(.subheadline).foregroundStyle(Theme.softGrey(scheme))
+                    Text("Follow the TV").font(.system(size: 19)).tracking(-0.3)
+                    Text("Lamps copy the colours on screen").font(.system(size: 13)).foregroundStyle(Look.mute(scheme))
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 Text("Start")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 20)
-                    .frame(height: 40)
-                    .background(Capsule().fill(Theme.green))
+                    .padding(.horizontal, 18)
+                    .frame(height: 38)
+                    .background(Capsule().fill(Look.green(scheme)))
             }
-            .foregroundStyle(Theme.softText(scheme))
+            .foregroundStyle(Look.ink(scheme))
             .padding(.leading, 22)
             .padding(.trailing, 14)
-            .frame(height: 76)
-            .glass(38)
+            .frame(height: 78)
+            .glass(39)
             .opacity(bus.lights.isEmpty ? 0.5 : 1)
         }
         .buttonStyle(Pressable())
         .disabled(bus.lights.isEmpty)
     }
 
-    // "Lights / 3 of 4 on", a dash for all off (or all on), then a 2-column grid of tiles.
-    private var lightsCard: some View {
-        let onCount = bus.lights.filter(\.on).count
-        return VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Lamps").font(.title3.weight(.semibold)).foregroundStyle(Theme.softText(scheme))
-                    Text(bus.lights.isEmpty ? (bus.scanning ? "Looking on your Wi-Fi…" : "None found yet")
-                                            : "\(onCount) of \(bus.lights.count) on")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.softGrey(scheme))
-                }
-                Spacer()
-                if !bus.lights.isEmpty {
-                    SoftCircle(symbol: onCount > 0 ? "minus" : "plus", size: 44) { bus.setAllPower(onCount == 0) }
-                        .accessibilityLabel(onCount > 0 ? "All off" : "All on")
-                }
-            }
-            .padding(.horizontal, 6)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                ForEach(Array(bus.lights.enumerated()), id: \.element.id) { index, light in
-                    tile(light, pink: index % 2 == 1)
+    // All off, Movie, Evening, Bright: one tap sets every lamp.
+    private var scenes: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(["All off", "Movie", "Evening", "Bright"], id: \.self) { name in
+                    let on = scene == name
+                    Button {
+                        haptic(.medium)
+                        apply(name)
+                    } label: {
+                        Text(name)
+                            .font(.system(size: 14))
+                            .foregroundStyle(on ? Look.page(scheme) : Look.ink(scheme))
+                            .padding(.horizontal, 18)
+                            .frame(height: 40)
+                            .background { if on { Capsule().fill(Look.ink(scheme)) } }
+                            .glass(20)
+                    }
+                    .buttonStyle(Pressable())
+                    .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
+            .padding(.vertical, 4)
         }
-        .padding(.top, 8)
+        .scrollIndicators(.hidden)
+        .contentMargins(.horizontal, 20, for: .scrollContent)
+        .padding(.horizontal, -20)
     }
 
-    // On: a feathered green or pink tile with the brightness; off: a plain soft tile.
-    private func tile(_ light: Light, pink: Bool) -> some View {
+    private func apply(_ name: String) {
+        scene = name
+        switch name {
+        case "All off":
+            bus.setAllPower(false)
+        case "Movie":
+            bus.setAllPower(true); white = 2700; brightness = 30
+        case "Evening":
+            bus.setAllPower(true); white = 2700; brightness = 55
+        default:
+            bus.setAllPower(true); white = 5000; brightness = 100
+        }
+    }
+
+    private var grid: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            ForEach(Array(bus.lights.enumerated()), id: \.element.id) { index, light in
+                tile(light, colours: Look.lamps[index % Look.lamps.count])
+            }
+        }
+    }
+
+    // On: a glowing colour tile, the brightness in dots and a small meter. Off: a plain slab.
+    private func tile(_ light: Light, colours: [Color]) -> some View {
         Button {
             haptic(.medium)
+            scene = nil
             bus.setPower(light, !light.on)
         } label: {
-            VStack(alignment: .leading) {
-                Text(light.on ? "\(brightness)%" : "Off")
-                    .font(.system(size: 28, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                Spacer(minLength: 6)
-                HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top) {
                     Text(light.name)
-                        .font(.system(size: 14))
+                        .font(.system(size: 15))
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
+                        .foregroundStyle(light.on ? Look.onTile(scheme) : Look.mute(scheme))
                     Spacer(minLength: 4)
-                    Image(systemName: "power").font(.system(size: 14, weight: .medium))
+                    Text(light.on ? "On" : "Off")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(light.on ? Look.chipInk(scheme) : Look.mute(scheme))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(light.on ? Look.chip(scheme) : Color.gray.opacity(0.16)))
+                }
+                Spacer(minLength: 10)
+                DotDigits(text: light.on ? "\(brightness)" : "0", dot: 4.2, gap: 2.8,
+                          color: light.on ? .white : Look.ink(scheme).opacity(0.25))
+                Spacer(minLength: 10)
+                if light.on {
+                    DotBar(count: 15, lit: Int((Double(brightness) / 100 * 15).rounded()), dot: 2.6, gap: 3.6)
+                } else {
+                    Text("Tap to turn on").font(.system(size: 12)).foregroundStyle(Look.mute(scheme))
                 }
             }
-            .foregroundStyle(light.on ? Theme.softText(scheme) : Theme.softGrey(scheme))
-            .padding(16)
-            .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+            .padding(18)
+            .frame(maxWidth: .infinity, minHeight: 160, maxHeight: 160, alignment: .leading)
             .background {
                 if light.on {
-                    Feather(centre: pink ? Color(hex: 0x4A78E0) : Theme.green, edge: .clear, radius: 28)
+                    GlowTile(colors: colours, radius: 32)
                 } else {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous).fill(.clear).soft(28)
+                    Color.clear.soft(32)
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
         }
         .buttonStyle(Pressable())
+        .accessibilityLabel("\(light.name), \(light.on ? "on, \(brightness)%" : "off")")
+        .accessibilityHint(light.on ? "Turns it off" : "Turns it on")
         .contextMenu {
-            Picker("During Sync with TV", selection: Binding(
+            Picker("During Follow the TV", selection: Binding(
                 get: { light.follows?.rawValue ?? "auto" },
                 set: { bus.setFollow(light, Follow(rawValue: $0)) })) {
                 Text("Automatic (\(bus.follow(of: light).title))").tag("auto")
@@ -182,21 +236,25 @@ struct LightsView: View {
         }
     }
 
-    // "Brightness 80%" with − and + (hold to keep going).
+    // "Brightness · all lamps that are on 80%" over a dotted slider.
     private var brightnessRow: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             HStack {
-                Image(systemName: "sun.max").font(.system(size: 15)).foregroundStyle(Theme.softGrey(scheme))
-                Text("Brightness").font(.system(size: 16)).foregroundStyle(Theme.softText(scheme))
+                HStack(spacing: 0) {
+                    Text("Brightness").foregroundStyle(Look.ink(scheme))
+                    Text(" · all lamps that are on").foregroundStyle(Look.mute(scheme)).lineLimit(1)
+                }
                 Spacer()
-                Text("\(brightness)%").font(.system(size: 15)).foregroundStyle(Theme.softText(scheme)).monospacedDigit()
+                Text("\(brightness)%").foregroundStyle(Look.ink(scheme)).monospacedDigit()
                     .contentTransition(.numericText())
             }
-            SoftSlider(value: $brightness, range: 10...100)
+            .font(.system(size: 15))
+            DotMeter(value: $brightness, range: 10...100, dot: 3.2, gap: 5, color: Look.ink(scheme)) { scene = nil }
         }
         .padding(.horizontal, 22)
-        .padding(.vertical, 14)
-        .soft(32)
+        .padding(.top, 16)
+        .padding(.bottom, 6)
+        .soft(30)
     }
 
     // "Colour / Warm white"; + opens the spectrum and the two whites.
@@ -484,7 +542,7 @@ struct SyncView: View {
             } label: {
                 Text("Stop")
                     .font(.system(size: 17))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Look.page(scheme))
                     .frame(maxWidth: .infinity)
                     .frame(height: 54)
                     .background(Capsule().fill(Theme.softText(scheme)))

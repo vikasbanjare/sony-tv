@@ -9,6 +9,7 @@ struct SetupView: View {
     @State private var key = ""
     @State private var testing = false
     @AppStorage("appearance") private var appearance = "system"
+    @AppStorage("room") private var room = "Living room"
 
     var body: some View {
         NavigationStack {
@@ -21,6 +22,8 @@ struct SetupView: View {
                     SecureField("Pre-shared key (optional)", text: $key)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    TextField("Room, e.g. Living room", text: $room)
+                        .textInputAutocapitalization(.sentences)
                 } header: {
                     Text("Your TV")
                 } footer: {
