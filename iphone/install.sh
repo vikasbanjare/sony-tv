@@ -29,13 +29,25 @@ else
 fi
 
 step "3. Your Apple ID (signing team)"
-TEAM=$(security find-certificate -a -c "Apple Development" -p 2>/dev/null | openssl x509 -noout -subject 2>/dev/null \
+# TEAM=XXXXXXXXXX bash iphone/install.sh picks the team by hand.
+[ -n "$TEAM" ] || TEAM=$(security find-certificate -a -c "Apple Development" -p 2>/dev/null | openssl x509 -noout -subject 2>/dev/null \
   | sed -n 's/.*OU *= *\([A-Z0-9]\{10\}\).*/\1/p' | head -1)
 [ -n "$TEAM" ] || TEAM=$(defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier 2>/dev/null \
   | sed -n 's/.*teamID = "*\([A-Z0-9]\{10\}\)"*;.*/\1/p' | head -1)
 [ -n "$TEAM" ] || TEAM=$(defaults read com.apple.dt.Xcode IDEProvisioningTeams 2>/dev/null \
   | sed -n 's/.*teamID = "*\([A-Z0-9]\{10\}\)"*;.*/\1/p' | head -1)
-[ -n "$TEAM" ] || fail "No Apple ID in Xcode yet. Open Xcode → Settings → Accounts → + → Apple ID, sign in, then run this again."
+# Newer Xcode versions keep the team under other names: take any teamID Xcode has saved.
+[ -n "$TEAM" ] || TEAM=$(defaults read com.apple.dt.Xcode 2>/dev/null \
+  | sed -n 's/.*[tT]eamI[dD] = "*\([A-Z0-9]\{10\}\)"*;.*/\1/p' | head -1)
+# A profile Xcode already made for this Mac also names the team.
+[ -n "$TEAM" ] || for f in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/*.mobileprovision \
+    "$HOME/Library/MobileDevice/Provisioning Profiles"/*.mobileprovision; do
+  [ -f "$f" ] || continue
+  TEAM=$(security cms -D -i "$f" 2>/dev/null | plutil -extract TeamIdentifier.0 raw - 2>/dev/null) && [ -n "$TEAM" ] && break
+done
+[ -n "$TEAM" ] || [ ! -f .team ] || TEAM=$(cat .team)
+[ -n "$TEAM" ] || fail "Xcode hasn't made a signing certificate yet. In Xcode: Settings → Accounts → your Apple ID → Manage Certificates → + → Apple Development. Then run this again."
+echo "$TEAM" > .team
 echo "Team: $TEAM"
 
 step "4. iPhone"
