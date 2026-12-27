@@ -20,6 +20,11 @@ struct LightsView: View {
     @State private var showHelp = false
     @State private var settleSend: Task<Void, Never>?
     @State private var calibrating: Light?
+    @State private var naming: PlaceNaming?
+    @State private var placeName = ""
+    @Environment(\.scenePhase) private var phase
+
+    private enum PlaceNaming: Identifiable { case new, rename; var id: Self { self } }
 
     var body: some View {
         ZStack {
@@ -56,7 +61,23 @@ struct LightsView: View {
         .onChange(of: brightness) { _, _ in sendPick() }
         .onChange(of: hue) { _, _ in sendPick() }
         .onChange(of: white) { _, _ in sendPick() }
-        .task { if bus.lights.isEmpty { await bus.scan() } }
+        // Each time the app opens: if this is another Wi-Fi (a friend's place), its lights show up by themselves.
+        .task { await bus.scan() }
+        .onChange(of: phase) { _, now in if now == .active { Task { await bus.scan() } } }
+        .alert(naming == .rename ? "Rename this place" : "New place", isPresented: Binding(
+            get: { naming != nil }, set: { if !$0 { naming = nil } })) {
+            TextField("e.g. Rahul's flat", text: $placeName)
+            Button("Cancel", role: .cancel) { naming = nil }
+            Button(naming == .rename ? "Rename" : "Add") {
+                if naming == .rename { bus.renamePlace(placeName) } else {
+                    bus.addPlace(placeName)
+                    Task { await bus.scan() }
+                }
+                naming = nil
+            }
+        } message: {
+            Text(naming == .rename ? "" : "Join that place's Wi-Fi first. Its lights are kept apart from yours.")
+        }
         .fullScreenCover(isPresented: $syncing) { SyncView(bus: bus) }
         .sheet(item: $calibrating) { light in CalibrateView(light: light, bus: bus) }
     }
@@ -76,11 +97,7 @@ struct LightsView: View {
                     .font(.system(size: 36, weight: .light))
                     .tracking(-1.1)
                     .foregroundStyle(Look.ink(scheme))
-                Text(bus.lights.isEmpty ? (bus.scanning ? "Looking on your Wi-Fi…" : "None found yet")
-                                        : "\(onCount) of \(bus.lights.count) on")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Look.mute(scheme))
-                    .contentTransition(.numericText())
+                placeMenu
             }
             Spacer()
             SoftCircle(symbol: "arrow.triangle.2.circlepath", size: 48) { Task { await bus.scan() } }
@@ -91,6 +108,35 @@ struct LightsView: View {
                 .accessibilityLabel("How to add lights")
         }
         .frame(minHeight: 70)
+    }
+
+    // "Home · 3 of 4 on ⌄": pick another place (a friend's), add one, rename or remove it.
+    private var placeMenu: some View {
+        Menu {
+            Picker("Place", selection: Binding(get: { bus.place }, set: { bus.pick($0) })) {
+                ForEach(bus.places, id: \.self) { Text($0).tag($0) }
+            }
+            Divider()
+            Button { placeName = ""; naming = .new } label: { Label("New place…", systemImage: "plus") }
+            Button { placeName = bus.place; naming = .rename } label: { Label("Rename \(bus.place)", systemImage: "pencil") }
+            if bus.places.count > 1 {
+                Button(role: .destructive) { bus.removePlace() } label: {
+                    Label("Remove \(bus.place)", systemImage: "trash")
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(bus.place).foregroundStyle(Look.ink(scheme))
+                Text("·")
+                Text(bus.lights.isEmpty ? (bus.scanning ? "Looking on this Wi-Fi…" : "None found yet")
+                                        : "\(onCount) of \(bus.lights.count) on")
+                    .contentTransition(.numericText())
+                Image(systemName: "chevron.down").font(.system(size: 11, weight: .semibold))
+            }
+            .font(.system(size: 14))
+            .foregroundStyle(Look.mute(scheme))
+        }
+        .accessibilityLabel("Place: \(bus.place). Change place")
     }
 
     // A glass pill: the lights follow the colours on the TV.

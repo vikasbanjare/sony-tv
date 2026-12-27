@@ -36,6 +36,7 @@ struct Light: Identifiable, Hashable, Codable {
     // From "Calibrate colours": turns the colour wanted (red, green, blue, linear) into what to send this
     // light's LEDs so it looks that colour (3 x 3, row by row). nil: not calibrated, a typical balance is used.
     var colourFix: [Double]? = nil
+    var mac: String? = nil      // WiZ only: the same lamp even when the router gives it a new address
     var id: String { kind.rawValue + "@" + ip }
 
     var brand: String {
@@ -48,25 +49,83 @@ struct Light: Identifiable, Hashable, Codable {
 
 @MainActor
 final class LightBus: ObservableObject {
-    @Published private(set) var lights: [Light] = []
+    @Published private(set) var lights: [Light] = []     // the lights of the place picked now
+    @Published private(set) var places: [String] = ["Home"]
+    @Published private(set) var place = "Home"
     @Published private(set) var scanning = false
     @Published private(set) var message: String?
 
     private let wiz = WizSocket()
     private var yeelights: [String: YeelightLink] = [:]
     private var lastLive = Date.distantPast
+    private var byPlace: [String: [Light]] = [:]          // every place's lights, saved together
 
     init() {
-        // Lights saved before (Mi Home lights, no longer supported, are left out).
-        if let data = UserDefaults.standard.data(forKey: "lights"),
+        if let data = UserDefaults.standard.data(forKey: "placeLights"),
+           let saved = try? JSONDecoder().decode([String: [Light]].self, from: data), !saved.isEmpty {
+            byPlace = saved
+            places = UserDefaults.standard.stringArray(forKey: "places")?.filter { saved[$0] != nil } ?? []
+            for name in saved.keys.sorted() where !places.contains(name) { places.append(name) }
+            let last = UserDefaults.standard.string(forKey: "place") ?? ""
+            place = places.contains(last) ? last : places[0]
+            lights = byPlace[place] ?? []
+        } else if let data = UserDefaults.standard.data(forKey: "lights"),
            let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]],
            let kept = try? JSONSerialization.data(withJSONObject: list.filter { ($0["kind"] as? String) != "mi" }),
            let saved = try? JSONDecoder().decode([Light].self, from: kept) {
+            // Lights saved before places existed (Mi Home lights, no longer supported, are left out) become "Home".
             lights = saved
+            save()
         }
     }
 
+    // MARK: Places (home, a friend's flat, ...): each keeps its own lights.
+
+    func pick(_ name: String) {
+        guard places.contains(name), name != place else { return }
+        stopLive()
+        save()
+        place = name
+        lights = byPlace[name] ?? []
+        message = nil
+        save()
+    }
+
+    @discardableResult
+    func addPlace(_ name: String? = nil) -> String {
+        var title = name?.trimmingCharacters(in: .whitespaces) ?? ""
+        if title.isEmpty { title = "Place \(places.count + 1)" }
+        var unique = title, n = 2
+        while places.contains(unique) { unique = "\(title) \(n)"; n += 1 }
+        places.append(unique)
+        byPlace[unique] = []
+        pick(unique)
+        return unique
+    }
+
+    func renamePlace(_ name: String) {
+        let title = name.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty, title != place, !places.contains(title),
+              let index = places.firstIndex(of: place) else { return }
+        byPlace[title] = byPlace.removeValue(forKey: place) ?? lights
+        places[index] = title
+        place = title
+        save()
+    }
+
+    // Removes the place picked now and its lights (the last place can't go).
+    func removePlace() {
+        guard places.count > 1, let index = places.firstIndex(of: place) else { return }
+        byPlace[place] = nil
+        places.remove(at: index)
+        place = places[max(0, index - 1)]
+        lights = byPlace[place] ?? []
+        save()
+    }
+
     // Looks at every address on this Wi-Fi for WiZ and Yeelight lights (a few seconds).
+    // On a different Wi-Fi (say, at a friend's), when none of this place's lights answer: goes to the place
+    // whose lights do, or starts a new place for the lights found there.
     func scan() async {
         guard !scanning else { return }
         scanning = true
@@ -74,26 +133,65 @@ final class LightBus: ObservableObject {
         let hosts = LocalNet.hosts()
         guard !hosts.isEmpty else {
             scanning = false
-            message = "Connect this iPhone to your home Wi-Fi, then scan again."
+            message = "Connect this iPhone to the Wi-Fi the lights are on, then scan again."
             return
         }
         async let wizFound = wiz.discover(hosts)
         async let yeeFound = YeelightLink.discover(hosts)
         let (wizzes, yees) = await (wizFound, yeeFound)
+        let found = wizzes.count + yees.count
+        guard found > 0 else {
+            scanning = false
+            message = "No lights answered. Check they're on this Wi-Fi, and (WiZ) that local communication is allowed in the WiZ app."
+            return
+        }
+
+        // Which saved lights answered, in each place.
+        let macs = Set(wizzes.values.map { $0.lowercased() })
+        let wizIPs = Set(wizzes.keys), yeeIPs = Set(yees)
+        func answered(_ light: Light) -> Bool {
+            switch light.kind {
+            case .wiz: return light.mac.map { macs.contains($0) } ?? wizIPs.contains(light.ip)
+            case .yeelight: return yeeIPs.contains(light.ip)
+            }
+        }
+        save()
+        var moved: String?
+        if !lights.isEmpty, !lights.contains(where: answered) {
+            if let other = places.first(where: { $0 != place && (byPlace[$0] ?? []).contains(where: answered) }) {
+                pick(other)
+                moved = "You're at \(other)."
+            } else {
+                let name = addPlace()
+                moved = "New Wi-Fi: these lights are saved as \(name). Rename it from the menu under Lights."
+            }
+        }
+
         var all = lights
-        for (ip, mac) in wizzes where !all.contains(where: { $0.kind == .wiz && $0.ip == ip }) {
-            all.append(Light(kind: .wiz, ip: ip, name: "WiZ light " + String(mac.suffix(4)).uppercased()))
+        var added = 0
+        for (ip, mac) in wizzes {
+            let id = mac.lowercased()
+            if let index = all.firstIndex(where: { $0.kind == .wiz && ($0.mac == id || ($0.mac == nil && $0.ip == ip)) }) {
+                let old = all[index]   // same lamp: keep its name and settings, take its address now
+                var lamp = Light(kind: .wiz, ip: ip, name: old.name, on: old.on, follows: old.follows, colourFix: old.colourFix)
+                lamp.mac = id
+                all[index] = lamp
+            } else {
+                var lamp = Light(kind: .wiz, ip: ip, name: "WiZ light " + String(mac.suffix(4)).uppercased())
+                lamp.mac = id
+                all.append(lamp)
+                added += 1
+            }
         }
         for ip in yees where !all.contains(where: { $0.kind == .yeelight && $0.ip == ip }) {
             all.append(Light(kind: .yeelight, ip: ip, name: "Mi light " + (ip.split(separator: ".").last.map(String.init) ?? "")))
+            added += 1
         }
         lights = all.sorted { $0.name < $1.name }
         save()
         scanning = false
-        let found = wizzes.count + yees.count
-        message = found == 0
-            ? "No lights answered. Check they're on this Wi-Fi, and (WiZ) that local communication is allowed in the WiZ app."
-            : "Found \(found) light\(found == 1 ? "" : "s")."
+        message = moved ?? (added == 0 ? "All \(found) light\(found == 1 ? "" : "s") answered."
+                                       : "Found \(added) new light\(added == 1 ? "" : "s").")
     }
 
     func forget(_ light: Light) {
@@ -261,7 +359,10 @@ final class LightBus: ObservableObject {
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(lights) { UserDefaults.standard.set(data, forKey: "lights") }
+        byPlace[place] = lights
+        if let data = try? JSONEncoder().encode(byPlace) { UserDefaults.standard.set(data, forKey: "placeLights") }
+        UserDefaults.standard.set(places, forKey: "places")
+        UserDefaults.standard.set(place, forKey: "place")
     }
 }
 
