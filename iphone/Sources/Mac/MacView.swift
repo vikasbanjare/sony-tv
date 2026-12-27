@@ -26,6 +26,12 @@ struct MacView: View {
             if mac.state == .noCode || mac.state == .wrongCode {
                 pairing
             }
+            if mac.state == .needsAccess {
+                Text("On your Mac: System Settings → Privacy & Security → Accessibility → turn on \"tvremote-mac\". Until then macOS ignores the pointer and keys.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Look.mute(scheme))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             MacPad(link: mac, did: say)
                 .overlay(alignment: .top) { padLabel }
                 .overlay(alignment: .bottom) { padHint }
@@ -109,6 +115,7 @@ struct MacView: View {
         case .looking: return "Looking for your Mac on this Wi-Fi…"
         case .wrongCode: return "That code didn't match"
         case .noCode: return "Not paired yet"
+        case .needsAccess: return "Paired. Allow it on your Mac (below)"
         }
     }
 

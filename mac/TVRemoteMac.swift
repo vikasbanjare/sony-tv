@@ -33,6 +33,7 @@ if CommandLine.arguments.contains("--code") {
 }
 
 // Asks for Accessibility once (macOS shows its own prompt); events are dropped until it's allowed.
+setvbuf(stdout, nil, _IOLBF, 0)
 let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
 print("tvremote-mac: code \(code), accessibility \(trusted ? "allowed" : "NOT allowed yet")")
 
@@ -233,9 +234,9 @@ listener.newConnectionHandler = { connection in
         connection.receiveMessage { data, _, _, error in
             if let data, let text = String(data: data, encoding: .utf8) {
                 let ok = handle(text)
-                // Answers a correct "hi", so the app can show it's connected (and a wrong code, so it can say so).
+                // Answers a correct "hi", so the app can show it's connected (or that the code is wrong, or that macOS hasn't allowed it yet).
                 if text.split(separator: " ").dropFirst().first == "hi" {
-                    connection.send(content: Data((ok ? "ok" : "badcode").utf8), completion: .idempotent)
+                    connection.send(content: Data((ok ? (AXIsProcessTrusted() ? "ok" : "noaccess") : "badcode").utf8), completion: .idempotent)
                 }
             }
             if error == nil { receive() } else { connection.cancel() }

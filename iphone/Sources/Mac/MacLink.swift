@@ -5,7 +5,7 @@ import Network
 // ("_tvmac._udp"), then sends one short text message per packet, each starting with the pairing code.
 @MainActor
 final class MacLink: ObservableObject {
-    enum State: Equatable { case looking, connected(String), wrongCode, noCode }
+    enum State: Equatable { case looking, connected(String), wrongCode, noCode, needsAccess }
 
     @Published private(set) var state: State = .noCode
     @Published private(set) var macName = ""
@@ -84,7 +84,11 @@ final class MacLink: ObservableObject {
                 guard let self else { return }
                 if let data, let text = String(data: data, encoding: .utf8) {
                     self.lastAnswer = Date()
-                    self.state = text == "ok" ? .connected(self.macName.isEmpty ? "your Mac" : self.macName) : .wrongCode
+                    switch text {
+                    case "ok": self.state = .connected(self.macName.isEmpty ? "your Mac" : self.macName)
+                    case "noaccess": self.state = .needsAccess
+                    default: self.state = .wrongCode
+                    }
                 }
                 if error == nil, self.connection === connection { self.receive(on: connection) }
             }
