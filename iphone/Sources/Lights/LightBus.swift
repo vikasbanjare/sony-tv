@@ -37,6 +37,12 @@ struct Light: Identifiable, Hashable, Codable {
     // light's LEDs so it looks that colour (3 x 3, row by row). nil: not calibrated, a typical balance is used.
     var colourFix: [Double]? = nil
     var mac: String? = nil      // WiZ only: the same lamp even when the router gives it a new address
+    // What it was last set to, by hand or by the shared controls: brightness 1-100, and either a white
+    // (kelvin) or a colour (hue in degrees, saturation 0-1).
+    var level: Int? = nil
+    var kelvin: Int? = nil
+    var hue: Double? = nil
+    var saturation: Double? = nil
     var id: String { kind.rawValue + "@" + ip }
 
     var brand: String {
@@ -175,6 +181,10 @@ final class LightBus: ObservableObject {
                 let old = all[index]   // same lamp: keep its name and settings, take its address now
                 var lamp = Light(kind: .wiz, ip: ip, name: old.name, on: old.on, follows: old.follows, colourFix: old.colourFix)
                 lamp.mac = id
+                lamp.level = old.level
+                lamp.kelvin = old.kelvin
+                lamp.hue = old.hue
+                lamp.saturation = old.saturation
                 all[index] = lamp
             } else {
                 var lamp = Light(kind: .wiz, ip: ip, name: "WiZ light " + String(mac.suffix(4)).uppercased())
@@ -274,6 +284,50 @@ final class LightBus: ObservableObject {
         for light in lights where light.on {
             send(light, r: r, g: g, b: b, brightness: brightness, live: live, white: white, temp: temp)
         }
+        guard !live else { return }
+        // Remember it on each lamp that's on, so its own controls start from here.
+        let (h, sat) = LightColour.hueSaturation(r: r, g: g, b: b)
+        for index in lights.indices where lights[index].on {
+            lights[index].level = max(1, min(100, Int((brightness * 100).rounded())))
+            if white { lights[index].kelvin = temp; lights[index].hue = nil; lights[index].saturation = nil }
+            else { lights[index].kelvin = nil; lights[index].hue = h; lights[index].saturation = sat }
+        }
+        save()
+    }
+
+    // MARK: One lamp by hand
+
+    enum Shade: Equatable {
+        case white(Int)                 // kelvin, 2200 (candle) to 6500 (cool daylight)
+        case colour(Double, Double)     // hue in degrees, saturation 0-1
+    }
+
+    // Sets one lamp's brightness (1-100) and colour, and turns it on. "live" while a finger is dragging:
+    // sent quickly and not saved yet.
+    func setLamp(_ light: Light, level: Int, shade: Shade, live: Bool = false) {
+        guard let index = lights.firstIndex(where: { $0.id == light.id }) else { return }
+        let level = max(1, min(100, level))
+        if !lights[index].on {
+            lights[index].on = true
+            sendPower(lights[index], true)
+        }
+        lights[index].level = level
+        switch shade {
+        case .white(let k):
+            lights[index].kelvin = k; lights[index].hue = nil; lights[index].saturation = nil
+            send(lights[index], r: 1, g: 1, b: 1, brightness: Double(level) / 100, live: live, white: true, temp: k)
+        case .colour(let h, let sat):
+            lights[index].kelvin = nil; lights[index].hue = h; lights[index].saturation = sat
+            let (r, g, b) = LightColour.rgb(hue: h, saturation: sat)
+            send(lights[index], r: r, g: g, b: b, brightness: Double(level) / 100, live: live, white: false)
+        }
+        if !live { save() }
+    }
+
+    // The colour a lamp was last set to, for drawing it.
+    func shade(of light: Light) -> Shade {
+        if let h = light.hue, let sat = light.saturation { return .colour(h, sat) }
+        return .white(light.kelvin ?? 2700)
     }
 
     private func send(_ light: Light, r: Double, g: Double, b: Double, brightness: Double, live: Bool, white: Bool,
@@ -369,6 +423,32 @@ final class LightBus: ObservableObject {
 // MARK: - From a colour to what the LEDs get
 
 enum LightColour {
+    // Hue (degrees) and saturation (0-1) to red, green, blue at full brightness.
+    static func rgb(hue: Double, saturation: Double) -> (Double, Double, Double) {
+        let h = (hue.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360) / 60
+        let c = saturation, x = c * (1 - abs(h.truncatingRemainder(dividingBy: 2) - 1)), m = 1 - c
+        let (r, g, b): (Double, Double, Double)
+        switch h {
+        case ..<1: (r, g, b) = (c, x, 0)
+        case ..<2: (r, g, b) = (x, c, 0)
+        case ..<3: (r, g, b) = (0, c, x)
+        case ..<4: (r, g, b) = (0, x, c)
+        case ..<5: (r, g, b) = (x, 0, c)
+        default: (r, g, b) = (c, 0, x)
+        }
+        return (r + m, g + m, b + m)
+    }
+
+    static func hueSaturation(r: Double, g: Double, b: Double) -> (Double, Double) {
+        let top = max(r, g, b), low = min(r, g, b), span = top - low
+        guard top > 0, span > 0 else { return (0, 0) }
+        var h: Double
+        if top == r { h = (g - b) / span } else if top == g { h = 2 + (b - r) / span } else { h = 4 + (r - g) / span }
+        h *= 60
+        if h < 0 { h += 360 }
+        return (h, span / top)
+    }
+
     struct Drive {
         var rgb: [Double]       // 0-1, the colour LEDs, at most two lit
         var warm: Int           // 0-255, the warm white LED (WiZ), for paler colours

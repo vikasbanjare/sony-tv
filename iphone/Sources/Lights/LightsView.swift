@@ -20,6 +20,7 @@ struct LightsView: View {
     @State private var showHelp = false
     @State private var settleSend: Task<Void, Never>?
     @State private var calibrating: Light?
+    @State private var controlling: LampRef?
     @State private var naming: PlaceNaming?
     @State private var placeName = ""
     @Environment(\.scenePhase) private var phase
@@ -80,6 +81,13 @@ struct LightsView: View {
         }
         .fullScreenCover(isPresented: $syncing) { SyncView(bus: bus) }
         .sheet(item: $calibrating) { light in CalibrateView(light: light, bus: bus) }
+        .sheet(item: $controlling) { ref in
+            LampView(lightID: ref.id, bus: bus) { light in
+                Task { try? await Task.sleep(nanoseconds: 500_000_000); calibrating = light }
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
     }
 
     // MARK: Pieces
@@ -216,7 +224,7 @@ struct LightsView: View {
     private var grid: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
             ForEach(Array(bus.lights.enumerated()), id: \.element.id) { index, light in
-                tile(light, colours: Look.lamps[index % Look.lamps.count])
+                tile(light, colours: tileColours(light) ?? Look.lamps[index % Look.lamps.count])
             }
         }
     }
@@ -244,11 +252,11 @@ struct LightsView: View {
                         .background(Capsule().fill(light.on ? Look.chip(scheme) : Color.gray.opacity(0.16)))
                 }
                 Spacer(minLength: 10)
-                DotDigits(text: light.on ? "\(brightness)" : "0", dot: 4.2, gap: 2.8,
+                DotDigits(text: light.on ? "\(light.level ?? brightness)" : "0", dot: 4.2, gap: 2.8,
                           color: light.on ? .white : Look.ink(scheme).opacity(0.25))
                 Spacer(minLength: 10)
                 if light.on {
-                    DotBar(count: 15, lit: Int((Double(brightness) / 100 * 15).rounded()), dot: 2.6, gap: 3.6)
+                    DotBar(count: 15, lit: Int((Double(light.level ?? brightness) / 100 * 15).rounded()), dot: 2.6, gap: 3.6)
                 } else {
                     Text("Tap to turn on").font(.system(size: 12)).foregroundStyle(Look.mute(scheme))
                 }
@@ -265,9 +273,28 @@ struct LightsView: View {
             .contentShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
         }
         .buttonStyle(Pressable())
-        .accessibilityLabel("\(light.name), \(light.on ? "on, \(brightness)%" : "off")")
+        // Its own controls: brightness, colour wheel, whites and more.
+        .overlay(alignment: .bottomTrailing) {
+            Button {
+                haptic()
+                controlling = LampRef(id: light.id)
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(light.on ? Look.chipInk(scheme) : Look.ink(scheme))
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(light.on ? Look.chip(scheme) : Color.gray.opacity(0.16)))
+            }
+            .buttonStyle(Pressable())
+            .padding(12)
+            .accessibilityLabel("\(light.name) controls")
+        }
+        .accessibilityLabel("\(light.name), \(light.on ? "on, \(light.level ?? brightness)%" : "off")")
         .accessibilityHint(light.on ? "Turns it off" : "Turns it on")
         .contextMenu {
+            Button { controlling = LampRef(id: light.id) } label: {
+                Label("Brightness and colour…", systemImage: "slider.horizontal.3")
+            }
             Picker("During Follow the TV", selection: Binding(
                 get: { light.follows?.rawValue ?? "auto" },
                 set: { bus.setFollow(light, Follow(rawValue: $0)) })) {
@@ -280,6 +307,21 @@ struct LightsView: View {
             }
             Button(role: .destructive) { bus.forget(light) } label: { Label("Forget", systemImage: "trash") }
         }
+    }
+
+    // A lamp set by hand glows in its own colour.
+    private func tileColours(_ light: Light) -> [Color]? {
+        if let h = light.hue, let sat = light.saturation {
+            return [Color(hue: h / 360, saturation: min(1, sat * 1.05), brightness: 0.72),
+                    Color(hue: h / 360, saturation: sat * 0.9, brightness: 0.88),
+                    Color(hue: h / 360, saturation: sat * 0.55, brightness: 0.96),
+                    Color(hue: h / 360, saturation: sat * 0.25, brightness: 1)]
+        }
+        if let k = light.kelvin {
+            let c = WhiteBar.colour(k)
+            return [c.opacity(1), c.opacity(0.85), c.opacity(0.6), c.opacity(0.35)]
+        }
+        return nil
     }
 
     // "Brightness · all lamps that are on 80%" over a dotted slider.
@@ -661,3 +703,6 @@ struct ColourShares: View {
         .soft(26)
     }
 }
+
+// Which lamp's controls are open (by id, so they follow the saved lamp).
+struct LampRef: Identifiable { let id: String }
