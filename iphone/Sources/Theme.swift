@@ -281,7 +281,7 @@ struct GlowTile: View {
                                              .init(color: page, location: 1)],
                                      center: UnitPoint(x: 0.2, y: 1), startRadius: 0,
                                      endRadius: max(geo.size.width, geo.size.height) * 1.15))
-                .overlay(shape.stroke(page.opacity(scheme == .dark ? 0.8 : 0.85), lineWidth: 26).blur(13))
+                .overlay(shape.stroke(page.opacity(scheme == .dark ? 0.8 : 0.85), lineWidth: 26).blur(radius: 13))
                 .clipShape(shape)
         }
     }
