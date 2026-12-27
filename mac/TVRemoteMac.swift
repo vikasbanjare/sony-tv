@@ -4,7 +4,8 @@
 // It listens on UDP port 47800 and shows itself on the network as "_tvmac._udp" so the app finds it.
 // Each message starts with the 6-digit pairing code (in ~/Library/Application Support/TVRemoteMac/code);
 // anything without it is ignored, so other people on the same Wi-Fi can't use it.
-// Needs: System Settings → Privacy & Security → Accessibility → allow "tvremote-mac".
+// Needs: System Settings → Privacy & Security → System & App Protection Override (Accessibility before
+// macOS 27.3) → allow "TV Remote Helper".
 //
 // Build: swiftc -O TVRemoteMac.swift -o tvremote-mac   (mac/install.sh does this and starts it at login)
 

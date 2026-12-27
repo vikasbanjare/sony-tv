@@ -58,7 +58,7 @@ echo "Mac helper is running (and starts at login)."
 echo "Pairing code for the app's Mac tab:  $CODE"
 if [ -n "$NEW" ]; then
   echo
-  echo "One more step: System Settings → Privacy & Security → Accessibility → turn on \"TV Remote Helper\"."
+  echo "One more step: System Settings → Privacy & Security → System & App Protection Override (Accessibility before macOS 27.3) → + → TV Remote Helper, and turn it on."
   echo "(If it isn't listed, press +, choose Applications in your home folder, then TV Remote Helper.)"
   open "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility" 2>/dev/null || true
 fi

@@ -27,7 +27,7 @@ struct MacView: View {
                 pairing
             }
             if mac.state == .needsAccess {
-                Text("On your Mac: System Settings → Privacy & Security → Accessibility → turn on \"tvremote-mac\". Until then macOS ignores the pointer and keys.")
+                Text("On your Mac: System Settings → Privacy & Security → System & App Protection Override (Accessibility before macOS 27.3) → + → TV Remote Helper, and turn it on. Until then macOS ignores the pointer and keys.")
                     .font(.system(size: 13))
                     .foregroundStyle(Look.mute(scheme))
                     .frame(maxWidth: .infinity, alignment: .leading)
