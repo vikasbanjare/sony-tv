@@ -21,7 +21,7 @@ struct RemoteView: View {
     @AppStorage("appsHidden") private var hidden = ""
     @AppStorage("room") private var room = "Living room"
 
-    private enum Screen { case remote, lights }
+    private enum Screen { case remote, lights, mac }
 
     var body: some View {
         ZStack {
@@ -37,6 +37,10 @@ struct RemoteView: View {
                         .opacity(tab == .lights ? 1 : 0)
                         .allowsHitTesting(tab == .lights)
                         .accessibilityHidden(tab != .lights)
+                    MacView()
+                        .opacity(tab == .mac ? 1 : 0)
+                        .allowsHitTesting(tab == .mac)
+                        .accessibilityHidden(tab != .mac)
                 }
                 .frame(maxHeight: .infinity)
                 dock
@@ -66,10 +70,11 @@ struct RemoteView: View {
         HStack(spacing: 4) {
             dockButton("Remote", symbol: "appletvremote.gen4", .remote)
             dockButton("Lights", symbol: "lightbulb", .lights)
+            dockButton("Mac", symbol: "laptopcomputer", .mac)
         }
         .padding(5)
         .glass(31)
-        .padding(.horizontal, 44)
+        .padding(.horizontal, 24)
         .padding(.top, 10)
         .padding(.bottom, 6)
     }

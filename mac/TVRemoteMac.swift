@@ -1,0 +1,250 @@
+// TV Remote's Mac helper: lets the iPhone app's Mac tab move the pointer, click, drag, scroll and
+// send shortcuts (copy, Mission Control, volume, ...) over your Wi-Fi.
+//
+// It listens on UDP port 47800 and shows itself on the network as "_tvmac._udp" so the app finds it.
+// Each message starts with the 6-digit pairing code (in ~/Library/Application Support/TVRemoteMac/code);
+// anything without it is ignored, so other people on the same Wi-Fi can't use it.
+// Needs: System Settings → Privacy & Security → Accessibility → allow "tvremote-mac".
+//
+// Build: swiftc -O TVRemoteMac.swift -o tvremote-mac   (mac/install.sh does this and starts it at login)
+
+import AppKit
+import ApplicationServices
+import Foundation
+import Network
+
+let support = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/TVRemoteMac")
+try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+let codeFile = support.appendingPathComponent("code")
+
+// The pairing code: made once, kept.
+let code: String = {
+    if let saved = try? String(contentsOf: codeFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+       saved.count == 6 { return saved }
+    let fresh = String(format: "%06d", Int.random(in: 0...999_999))
+    try? fresh.write(to: codeFile, atomically: true, encoding: .utf8)
+    return fresh
+}()
+
+if CommandLine.arguments.contains("--code") {
+    print(code)
+    exit(0)
+}
+
+// Asks for Accessibility once (macOS shows its own prompt); events are dropped until it's allowed.
+let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+print("tvremote-mac: code \(code), accessibility \(trusted ? "allowed" : "NOT allowed yet")")
+
+// MARK: Pointer
+
+enum Pointer {
+    static var dragging = false
+    static var lastClick = Date.distantPast
+    static var clicks = 0
+    static let source = CGEventSource(stateID: .hidSystemState)
+
+    static var location: CGPoint { CGEvent(source: nil)?.location ?? .zero }
+
+    // Keeps the pointer on a screen (screens can be side by side, any size).
+    static func clamp(_ p: CGPoint) -> CGPoint {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        CGGetActiveDisplayList(count, &ids, &count)
+        let screens = ids.map { CGDisplayBounds($0) }
+        if screens.contains(where: { $0.contains(p) }) { return p }
+        // Nearest point on the nearest screen.
+        var best = p, bestDistance = CGFloat.infinity
+        for s in screens {
+            let q = CGPoint(x: min(max(p.x, s.minX), s.maxX - 1), y: min(max(p.y, s.minY), s.maxY - 1))
+            let d = hypot(q.x - p.x, q.y - p.y)
+            if d < bestDistance { best = q; bestDistance = d }
+        }
+        return best
+    }
+
+    static func move(_ dx: Double, _ dy: Double) {
+        let to = clamp(CGPoint(x: location.x + dx, y: location.y + dy))
+        let type: CGEventType = dragging ? .leftMouseDragged : .mouseMoved
+        let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: to, mouseButton: .left)
+        event?.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx))
+        event?.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy))
+        event?.post(tap: .cghidEventTap)
+    }
+
+    static func button(_ type: CGEventType, _ button: CGMouseButton, count: Int = 1) {
+        let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: button)
+        event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+        event?.post(tap: .cghidEventTap)
+    }
+
+    // Taps close together count as a double (or triple) click, as with a real trackpad.
+    static func click() {
+        clicks = Date().timeIntervalSince(lastClick) < NSEvent.doubleClickInterval ? min(clicks + 1, 3) : 1
+        lastClick = Date()
+        button(.leftMouseDown, .left, count: clicks)
+        button(.leftMouseUp, .left, count: clicks)
+    }
+
+    static func rightClick() {
+        button(.rightMouseDown, .right)
+        button(.rightMouseUp, .right)
+    }
+
+    static func down() { dragging = true; button(.leftMouseDown, .left) }
+    static func up() { dragging = false; button(.leftMouseUp, .left) }
+
+    // Pixel scrolling, like a trackpad (natural direction is the iPhone's job).
+    static func scroll(_ dx: Double, _ dy: Double) {
+        CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)?
+            .post(tap: .cghidEventTap)
+    }
+}
+
+// MARK: Keys
+
+enum Keys {
+    static let source = CGEventSource(stateID: .hidSystemState)
+
+    static func press(_ key: CGKeyCode, _ flags: CGEventFlags = []) {
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
+            event?.flags = flags
+            event?.post(tap: .cghidEventTap)
+        }
+    }
+
+    // Volume, play/pause and brightness keys (the "system defined" events the top row sends).
+    static func media(_ key: Int32) {
+        for down in [true, false] {
+            let flags = NSEvent.ModifierFlags(rawValue: down ? 0xA00 : 0xB00)
+            let data1 = Int((key << 16) | ((down ? 0xA : 0xB) << 8))
+            NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: flags, timestamp: 0,
+                               windowNumber: 0, context: nil, subtype: 8, data1: data1, data2: -1)?
+                .cgEvent?.post(tap: .cghidEventTap)
+        }
+    }
+
+    static func open(_ app: String, _ args: [String] = []) {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = ["-a", app] + (args.isEmpty ? [] : ["--args"] + args)
+        try? task.run()
+    }
+
+    // Typed text, any language: sent as Unicode, not key codes.
+    static func type(_ text: String) {
+        for ch in text {
+            if ch == "\n" { press(36); continue }
+            let units = Array(String(ch).utf16)
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+                event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                event?.post(tap: .cghidEventTap)
+            }
+        }
+    }
+
+    static func run(_ name: String) {
+        let cmd = CGEventFlags.maskCommand, shift = CGEventFlags.maskShift, ctrl = CGEventFlags.maskControl
+        switch name {
+        case "copy": press(8, cmd)
+        case "cut": press(7, cmd)
+        case "paste": press(9, cmd)
+        case "undo": press(6, cmd)
+        case "redo": press(6, [cmd, shift])
+        case "all": press(0, cmd)
+        case "find": press(3, cmd)
+        case "save": press(1, cmd)
+        case "newtab": press(17, cmd)
+        case "closetab": press(13, cmd)
+        case "quit": press(12, cmd)
+        case "switch": press(48, cmd)                 // ⌘Tab: back to the last app
+        case "spotlight": press(49, cmd)
+        case "screenshot": press(21, [cmd, shift])    // ⌘⇧4: pick an area
+        case "lock": press(12, [cmd, ctrl])
+        case "missioncontrol": open("Mission Control")
+        case "appwindows": open("Mission Control", ["2"])
+        case "desktop": open("Mission Control", ["1"])
+        case "spaceleft": press(123, ctrl)
+        case "spaceright": press(124, ctrl)
+        case "back": press(33, cmd)                   // ⌘[
+        case "forward": press(30, cmd)                // ⌘]
+        case "zoomin": press(24, cmd)                 // ⌘=
+        case "zoomout": press(27, cmd)                // ⌘-
+        case "esc": press(53)
+        case "return": press(36)
+        case "delete": press(51)
+        case "tab": press(48)
+        case "space": press(49)
+        case "left": press(123)
+        case "right": press(124)
+        case "down": press(125)
+        case "up": press(126)
+        case "fullscreen": press(3, [cmd, ctrl])
+        case "volup": media(0)
+        case "voldown": media(1)
+        case "mute": media(7)
+        case "play": media(16)
+        case "next": media(17)
+        case "previous": media(18)
+        case "brightup": media(2)
+        case "brightdown": media(3)
+        default: break
+        }
+    }
+}
+
+// MARK: Network
+
+// One message per packet: "<code> <command> [values]".
+func handle(_ text: String) -> Bool {
+    let parts = text.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true).map(String.init)
+    guard parts.count >= 2, parts[0] == code else { return false }
+    let rest = parts.count > 2 ? parts[2] : ""
+    let numbers = rest.split(separator: " ").compactMap { Double($0) }
+    switch parts[1] {
+    case "hi": break
+    case "m" where numbers.count == 2: Pointer.move(numbers[0], numbers[1])
+    case "s" where numbers.count == 2: Pointer.scroll(numbers[0], numbers[1])
+    case "c": Pointer.click()
+    case "r": Pointer.rightClick()
+    case "d": Pointer.down()
+    case "u": Pointer.up()
+    case "k": Keys.run(rest)
+    case "t": Keys.type(rest.removingPercentEncoding ?? rest)
+    default: break
+    }
+    return true
+}
+
+let parameters = NWParameters.udp
+parameters.allowLocalEndpointReuse = true
+guard let listener = try? NWListener(using: parameters, on: 47800) else {
+    print("tvremote-mac: port 47800 is in use (is it already running?)")
+    exit(1)
+}
+listener.service = NWListener.Service(name: Host.current().localizedName ?? "Mac", type: "_tvmac._udp")
+listener.newConnectionHandler = { connection in
+    connection.start(queue: .main)
+    func receive() {
+        connection.receiveMessage { data, _, _, error in
+            if let data, let text = String(data: data, encoding: .utf8) {
+                let ok = handle(text)
+                // Answers a correct "hi", so the app can show it's connected (and a wrong code, so it can say so).
+                if text.split(separator: " ").dropFirst().first == "hi" {
+                    connection.send(content: Data((ok ? "ok" : "badcode").utf8), completion: .idempotent)
+                }
+            }
+            if error == nil { receive() } else { connection.cancel() }
+        }
+    }
+    receive()
+}
+listener.stateUpdateHandler = { state in
+    if case .failed(let error) = state { print("tvremote-mac: \(error)"); exit(1) }
+}
+listener.start(queue: .main)
+dispatchMain()
