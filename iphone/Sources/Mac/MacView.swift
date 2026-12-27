@@ -264,6 +264,14 @@ private struct RepeatKey: View {
 }
 
 // MARK: - The trackpad itself (UIKit, for real multi-finger touches)
+//
+// Follows your Mac's own trackpad settings (tracking speed, natural scrolling, three-finger drag, which
+// swipes use three or four fingers, look up, Launchpad pinch), read by the helper:
+//   1 finger: move · tap: click · tap then touch and move: drag · touch and hold, then move: drag
+//   2 fingers: scroll with momentum and rubber-banding · tap: right-click · pinch: zoom
+//   3 / 4 fingers: swipe between desktops, up for Mission Control, down for App Exposé (as set on the Mac)
+//   3 fingers with three-finger drag on: drag · 3-finger tap: look up (if on)
+//   thumb and three fingers: pinch for Launchpad, spread to show the desktop
 
 struct MacPad: UIViewRepresentable {
     let link: MacLink
@@ -287,7 +295,7 @@ final class PadView: UIView {
     weak var link: MacLink?
     var did: ((String) -> Void)?
 
-    private enum Mode { case idle, point, drag, scroll, pinch, swipe, done }
+    private enum Mode { case idle, point, drag, scroll, pinch, swipe, threeDrag, done }
     private var mode = Mode.idle
     private var touching = Set<UITouch>()
     private var mostFingers = 0
@@ -298,11 +306,18 @@ final class PadView: UIView {
     private var pinchSteps = 0
     private var swipeTravel = CGPoint.zero
     private var holdTimer: Timer?
-    private var glide: CADisplayLink?
+    private var lastTap = Date.distantPast
+    private var lastTapPoint = CGPoint.zero
+    private var tapDragArmed = false
+    // Scrolling: smoothed speed (points a second) for the glide after the fingers lift.
     private var velocity = CGPoint.zero
-    private var lastMoveTime = Date()
+    private var lastScrollTime = Date()
+    private var glide: CADisplayLink?
+    private var scrollFirst = false
     private let tap = UIImpactFeedbackGenerator(style: .light)
     private let thud = UIImpactFeedbackGenerator(style: .medium)
+
+    private var settings: TrackpadSettings { link?.settings ?? TrackpadSettings() }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -315,21 +330,25 @@ final class PadView: UIView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    private var points: [CGPoint] { touching.map { $0.location(in: self) } }
+
     private func centre() -> CGPoint {
-        let points = touching.map { $0.location(in: self) }
-        guard !points.isEmpty else { return .zero }
-        return CGPoint(x: points.map(\.x).reduce(0, +) / CGFloat(points.count),
-                       y: points.map(\.y).reduce(0, +) / CGFloat(points.count))
+        let p = points
+        guard !p.isEmpty else { return .zero }
+        return CGPoint(x: p.map(\.x).reduce(0, +) / CGFloat(p.count), y: p.map(\.y).reduce(0, +) / CGFloat(p.count))
     }
 
+    // Average distance of the fingers from their centre (works for 2 to 5 fingers).
     private func spread() -> CGFloat {
-        let points = touching.map { $0.location(in: self) }
-        guard points.count >= 2 else { return 0 }
-        return hypot(points[0].x - points[1].x, points[0].y - points[1].y)
+        let p = points, c = centre()
+        guard p.count >= 2 else { return 0 }
+        return p.map { hypot($0.x - c.x, $0.y - c.y) }.reduce(0, +) / CGFloat(p.count)
     }
+
+    // MARK: Touches
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        stopGlide()
+        if glide != nil { stopGlide(ended: true) }     // a finger on the pad stops the glide, as on a Mac
         if touching.isEmpty {
             mode = .idle
             mostFingers = 0
@@ -337,15 +356,21 @@ final class PadView: UIView {
             travelled = 0
             swipeTravel = .zero
             pinchSteps = 0
+            velocity = .zero
+            let at = touches.first?.location(in: self) ?? .zero
+            // Tap, then touch again soon after near the same place: this touch drags.
+            tapDragArmed = touches.count == 1 && Date().timeIntervalSince(lastTap) < 0.32
+                && hypot(at.x - lastTapPoint.x, at.y - lastTapPoint.y) < 60
         }
         touching.formUnion(touches)
         mostFingers = max(mostFingers, touching.count)
+        if touching.count > 1 { tapDragArmed = false }
         lastCentre = centre()
         startSpread = spread()
         holdTimer?.invalidate()
-        // One finger held still: pick up for dragging.
+        // One finger held still: like pressing the trackpad down, then moving drags.
         if touching.count == 1 && mode == .idle {
-            holdTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: false) { [weak self] _ in
+            holdTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, self.touching.count == 1, self.travelled < 8, self.mode == .idle else { return }
                     self.mode = .drag
@@ -365,44 +390,41 @@ final class PadView: UIView {
         travelled += step
         let fingers = touching.count
 
-        if fingers == 1 {
-            if mode == .idle, travelled > 3 { mode = .point }
+        switch fingers {
+        case 1:
+            if mode == .idle, travelled > 3 {
+                mode = tapDragArmed ? .drag : .point
+                if mode == .drag { link?.down() }
+            }
             guard mode == .point || mode == .drag else { return }
-            // Faster finger, further pointer, as on a trackpad.
-            let gain = 1.6 + min(step * 0.16, 3.2)
-            link?.move(Double(d.x * gain), Double(d.y * gain))
-        } else if fingers == 2 {
-            let pinch = spread() - startSpread
+            movePointer(d, step: step)
+        case 2:
             if mode == .idle || mode == .point {
-                if abs(pinch) > 24 && abs(pinch) > travelled * 0.8 { mode = .pinch }
-                else if travelled > 6 { mode = .scroll }
+                let pinch = abs(spread() - startSpread)
+                if settings.pinch && pinch > 18 && pinch > travelled * 0.7 { mode = .pinch }
+                else if travelled > 4 { mode = .scroll; scrollBegan() }
             }
-            if mode == .scroll {
-                let dt = max(Date().timeIntervalSince(lastMoveTime), 1.0 / 120)
-                lastMoveTime = Date()
-                velocity = CGPoint(x: d.x * 2.4 / dt, y: d.y * 2.4 / dt)
-                link?.scroll(Double(d.x * 2.4), Double(d.y * 2.4))
-            } else if mode == .pinch {
-                // One zoom step for each 60 points the fingers spread or close.
-                let steps = Int(pinch / 60)
-                while pinchSteps < steps { pinchSteps += 1; link?.key("zoomin"); tap.impactOccurred(); did?("Zoom in") }
-                while pinchSteps > steps { pinchSteps -= 1; link?.key("zoomout"); tap.impactOccurred(); did?("Zoom out") }
+            if mode == .scroll { scroll(d) }
+            else if mode == .pinch { pinchZoom() }
+        case 3 where settings.threeFingerDrag:
+            if mode != .threeDrag {
+                guard travelled > 4, mode == .idle || mode == .point else { return }
+                mode = .threeDrag
+                link?.down()
             }
-        } else if fingers >= 3, mode != .done {
+            movePointer(d, step: step)
+        default:
+            guard fingers >= 3, mode != .done else { return }
+            if fingers >= 4 && settings.launchpad && startSpread > 0 {
+                let ratio = spread() / startSpread
+                if ratio < 0.7 { act("launchpad", "Launchpad"); return }
+                if ratio > 1.35 { act("desktop", "Show desktop"); return }
+            }
             mode = .swipe
             swipeTravel.x += d.x
             swipeTravel.y += d.y
-            guard max(abs(swipeTravel.x), abs(swipeTravel.y)) > 50 else { return }
-            let (command, title): (String, String)
-            if abs(swipeTravel.y) > abs(swipeTravel.x) {
-                (command, title) = swipeTravel.y < 0 ? ("missioncontrol", "Mission Control") : ("appwindows", "App windows")
-            } else {
-                (command, title) = swipeTravel.x < 0 ? ("spaceright", "Next desktop") : ("spaceleft", "Previous desktop")
-            }
-            link?.key(command)
-            thud.impactOccurred()
-            did?(title)
-            mode = .done
+            guard max(abs(swipeTravel.x), abs(swipeTravel.y)) > 45 else { return }
+            swipe(fingers: fingers)
         }
     }
 
@@ -414,42 +436,128 @@ final class PadView: UIView {
         holdTimer?.invalidate()
         let quick = Date().timeIntervalSince(began) < 0.3 && travelled < 10
         switch mode {
-        case .drag:
+        case .drag, .threeDrag:
             link?.up()
-            tap.impactOccurred()
         case .scroll:
-            if hypot(velocity.x, velocity.y) > 300, Date().timeIntervalSince(lastMoveTime) < 0.05 { startGlide() }
+            link?.scroll(0, 0, phase: 4)
+            let fresh = Date().timeIntervalSince(lastScrollTime) < 0.06
+            if fresh && hypot(velocity.x, velocity.y) > 120 { startGlide() }
         case .idle where quick:
-            if mostFingers == 1 { link?.click(); tap.impactOccurred() }
-            else if mostFingers == 2 { link?.rightClick(); tap.impactOccurred(); did?("Right-click") }
+            switch mostFingers {
+            case 1:
+                link?.click()
+                tap.impactOccurred()
+                lastTap = Date()
+                lastTapPoint = touches.first?.location(in: self) ?? .zero
+            case 2 where settings.rightClick:
+                link?.rightClick(); tap.impactOccurred(); did?("Right-click")
+            case 3 where settings.lookUp:
+                act("lookup", "Look up")
+            default: break
+            }
         default: break
         }
         mode = .idle
+        tapDragArmed = false
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if mode == .drag { link?.up() }
+        if mode == .drag || mode == .threeDrag { link?.up() }
+        if mode == .scroll { link?.scroll(0, 0, phase: 8) }
         touching.subtract(touches)
         if touching.isEmpty { mode = .idle; holdTimer?.invalidate() }
     }
 
-    // A flick keeps scrolling and slows down, like a trackpad.
+    // MARK: Pointer
+
+    // Your Mac's tracking speed, with acceleration: slow moves are precise, quick flicks go far.
+    private func movePointer(_ d: CGPoint, step: CGFloat) {
+        let base = 0.7 + 0.5 * CGFloat(settings.speed)
+        let gain = base * (1 + min(step * 0.1, 2.5))
+        link?.move(Double(d.x * gain), Double(d.y * gain))
+    }
+
+    // MARK: Scrolling
+
+    private func scrollBegan() {
+        lastScrollTime = Date()
+        velocity = .zero
+        scrollFirst = true
+    }
+
+    private func scroll(_ d: CGPoint) {
+        // Natural scrolling: the page follows your fingers.
+        let sign: CGFloat = settings.natural ? 1 : -1
+        let gain: CGFloat = 1.4 + min(hypot(d.x, d.y) * 0.05, 1.2)
+        let out = CGPoint(x: d.x * gain * sign, y: d.y * gain * sign)
+        let dt = max(Date().timeIntervalSince(lastScrollTime), 1.0 / 240)
+        lastScrollTime = Date()
+        let v = CGPoint(x: out.x / dt, y: out.y / dt)
+        velocity = CGPoint(x: velocity.x * 0.4 + v.x * 0.6, y: velocity.y * 0.4 + v.y * 0.6)
+        link?.scroll(Double(out.x), Double(out.y), phase: scrollFirst ? 1 : 2)
+        scrollFirst = false
+    }
+
+    // After a flick the page keeps moving and slows down; the Mac sees it as trackpad momentum.
     private func startGlide() {
-        stopGlide()
-        let link = CADisplayLink(target: self, selector: #selector(glideStep))
-        link.add(to: .main, forMode: .common)
-        glide = link
+        stopGlide(ended: false)
+        let display = CADisplayLink(target: self, selector: #selector(glideStep(_:)))
+        display.add(to: .main, forMode: .common)
+        glide = display
+        glideFirst = true
     }
 
-    @objc private func glideStep() {
-        velocity.x *= 0.94
-        velocity.y *= 0.94
-        guard hypot(velocity.x, velocity.y) > 20 else { stopGlide(); return }
-        link?.scroll(Double(velocity.x / 60), Double(velocity.y / 60))
+    private var glideFirst = true
+
+    @objc private func glideStep(_ display: CADisplayLink) {
+        let dt = max(display.targetTimestamp - display.timestamp, 1.0 / 120)
+        let decay = pow(0.95, CGFloat(dt * 60))
+        velocity = CGPoint(x: velocity.x * decay, y: velocity.y * decay)
+        guard hypot(velocity.x, velocity.y) > 15 else { stopGlide(ended: true); return }
+        link?.scroll(Double(velocity.x * CGFloat(dt)), Double(velocity.y * CGFloat(dt)), momentum: glideFirst ? 1 : 2)
+        glideFirst = false
     }
 
-    private func stopGlide() {
+    private func stopGlide(ended: Bool) {
+        if glide != nil, ended, !glideFirst { link?.scroll(0, 0, momentum: 3) }
         glide?.invalidate()
         glide = nil
+    }
+
+    // MARK: Pinch and swipes
+
+    // One zoom step (⌘+ or ⌘−) for each bit the fingers spread or close.
+    private func pinchZoom() {
+        let steps = Int((spread() - startSpread) / 28)
+        while pinchSteps < steps { pinchSteps += 1; link?.key("zoomin"); tap.impactOccurred(); did?("Zoom in") }
+        while pinchSteps > steps { pinchSteps -= 1; link?.key("zoomout"); tap.impactOccurred(); did?("Zoom out") }
+    }
+
+    // What a three- or four-finger swipe does, as set in the Mac's Trackpad settings.
+    private func swipe(fingers: Int) {
+        let s = settings
+        let horizontal = abs(swipeTravel.x) > abs(swipeTravel.y)
+        let setting = horizontal ? (fingers == 3 ? s.horizontal3 : s.horizontal4) : (fingers == 3 ? s.vertical3 : s.vertical4)
+        if horizontal {
+            switch setting {
+            case 2:   // fingers to the left: the desktop to the right, as on a Mac
+                swipeTravel.x < 0 ? act("spaceright", "Next desktop") : act("spaceleft", "Previous desktop")
+            case 1:
+                swipeTravel.x > 0 ? act("back", "Back") : act("forward", "Forward")
+            default: mode = .done
+            }
+        } else {
+            guard setting == 2 else { mode = .done; return }
+            if swipeTravel.y < 0 { act("missioncontrol", "Mission Control") }
+            else if s.appExpose { act("appwindows", "App windows") }
+            else { mode = .done }
+        }
+    }
+
+    private func act(_ command: String, _ title: String) {
+        link?.key(command)
+        thud.impactOccurred()
+        did?(title)
+        mode = .done
     }
 }

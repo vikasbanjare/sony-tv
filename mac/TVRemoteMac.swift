@@ -97,11 +97,27 @@ enum Pointer {
     static func down() { dragging = true; button(.leftMouseDown, .left) }
     static func up() { dragging = false; button(.leftMouseUp, .left) }
 
-    // Pixel scrolling, like a trackpad (natural direction is the iPhone's job).
-    static func scroll(_ dx: Double, _ dy: Double) {
-        CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
-                wheel1: Int32(dy.rounded()), wheel2: Int32(dx.rounded()), wheel3: 0)?
-            .post(tap: .cghidEventTap)
+    // Scrolling as a trackpad sends it: continuous pixels with a phase (began, changed, ended) and, after
+    // the fingers lift, momentum (begin, continue, end). Apps use these for rubber-banding at the edges
+    // and two-finger swipes back and forward. The direction (natural or not) is the iPhone's job.
+    //   phase: 0 none, 1 began, 2 changed, 4 ended, 8 cancelled, 128 may begin
+    //   momentum: 0 none, 1 begin, 2 continue, 3 end
+    static var rest = (x: 0.0, y: 0.0)
+    static func scroll(_ dx: Double, _ dy: Double, phase: Int64 = 0, momentum: Int64 = 0) {
+        let x = dx + rest.x, y = dy + rest.y
+        let ix = x.rounded(.towardZero), iy = y.rounded(.towardZero)
+        rest = (x - ix, y - iy)
+        guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                                  wheel1: Int32(iy), wheel2: Int32(ix), wheel3: 0) else { return }
+        event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: y)
+        event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: x)
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(iy))
+        event.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(ix))
+        event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+        event.post(tap: .cghidEventTap)
+        if phase == 4 || phase == 8 || momentum == 3 { rest = (0, 0) }
     }
 }
 
@@ -194,9 +210,42 @@ enum Keys {
         case "previous": media(18)
         case "brightup": media(2)
         case "brightdown": media(3)
+        case "lookup": press(2, [cmd, ctrl])          // ⌃⌘D, as a three-finger tap does
+        case "launchpad":                             // "Apps" from macOS 26, Launchpad before
+            if FileManager.default.fileExists(atPath: "/System/Applications/Apps.app") { open("Apps") } else { open("Launchpad") }
         default: break
         }
     }
+}
+
+// MARK: Your trackpad settings (System Settings → Trackpad), so the iPhone behaves the same
+
+func trackpadSettings() -> String {
+    let global = UserDefaults.standard
+    let pad = UserDefaults(suiteName: "com.apple.AppleMultitouchTrackpad")
+    let dock = UserDefaults(suiteName: "com.apple.dock")
+    func int(_ key: String, _ fallback: Int) -> Int { (pad?.object(forKey: key) as? Int) ?? fallback }
+    let speed = (global.object(forKey: "com.apple.trackpad.scaling") as? Double) ?? 1.0
+    let natural = (global.object(forKey: "com.apple.swipescrolldirection") as? Bool) ?? true
+    let pages = (global.object(forKey: "AppleEnableSwipeNavigateWithScrolls") as? Bool) ?? true
+    let expose = (dock?.object(forKey: "showAppExposeGestureEnabled") as? Bool) ?? false
+    let values: [(String, String)] = [
+        ("speed", String(format: "%.3f", speed)),
+        ("natural", natural ? "1" : "0"),
+        ("pages2", pages ? "1" : "0"),                                  // two-finger swipe between pages
+        ("tap", "\(int("Clicking", 0))"),
+        ("right", "\(int("TrackpadRightClick", 1))"),
+        ("drag3", "\(int("TrackpadThreeFingerDrag", 0))"),
+        ("h3", "\(int("TrackpadThreeFingerHorizSwipeGesture", 2))"),      // 0 off, 1 pages, 2 desktops
+        ("v3", "\(int("TrackpadThreeFingerVertSwipeGesture", 2))"),       // 2: Mission Control / App Exposé
+        ("h4", "\(int("TrackpadFourFingerHorizSwipeGesture", 2))"),
+        ("v4", "\(int("TrackpadFourFingerVertSwipeGesture", 2))"),
+        ("expose", expose ? "1" : "0"),
+        ("pinch", "\(int("TrackpadPinch", 1))"),
+        ("tap3", "\(int("TrackpadThreeFingerTapGesture", 0))"),           // 2: look up
+        ("pinch4", "\(int("TrackpadFourFingerPinchGesture", 2))"),        // Launchpad / show desktop
+    ]
+    return values.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
 }
 
 // MARK: Network
@@ -210,7 +259,14 @@ func handle(_ text: String) -> Bool {
     switch parts[1] {
     case "hi": break
     case "m" where numbers.count == 2: Pointer.move(numbers[0], numbers[1])
-    case "s" where numbers.count == 2: Pointer.scroll(numbers[0], numbers[1])
+    case "s" where numbers.count >= 2:
+        Pointer.scroll(numbers[0], numbers[1], phase: numbers.count > 2 ? Int64(numbers[2]) : 0,
+                       momentum: numbers.count > 3 ? Int64(numbers[3]) : 0)
+    // Any key with modifiers: "kc <key code> <flags>" (flags as CGEventFlags' raw value), so new
+    // shortcuts need only an iPhone update.
+    case "kc" where numbers.count >= 1:
+        Keys.press(CGKeyCode(numbers[0]), CGEventFlags(rawValue: numbers.count > 1 ? UInt64(numbers[1]) : 0))
+    case "mk" where numbers.count == 1: Keys.media(Int32(numbers[0]))
     case "c": Pointer.click()
     case "r": Pointer.rightClick()
     case "d": Pointer.down()
@@ -237,7 +293,8 @@ listener.newConnectionHandler = { connection in
                 let ok = handle(text)
                 // Answers a correct "hi", so the app can show it's connected (or that the code is wrong, or that macOS hasn't allowed it yet).
                 if text.split(separator: " ").dropFirst().first == "hi" {
-                    connection.send(content: Data((ok ? (AXIsProcessTrusted() ? "ok" : "noaccess") : "badcode").utf8), completion: .idempotent)
+                    let answer = ok ? (AXIsProcessTrusted() ? "ok " : "noaccess ") + trackpadSettings() : "badcode"
+                    connection.send(content: Data(answer.utf8), completion: .idempotent)
                 }
             }
             if error == nil { receive() } else { connection.cancel() }
