@@ -46,6 +46,13 @@ enum Pointer {
     static var clicks = 0
     static let source = CGEventSource(stateID: .hidSystemState)
 
+    // Shift, Control, Option and Command as held on a real keyboard now (not ones this helper sent).
+    static var held: CGEventFlags {
+        let real = CGEventSource.flagsState(.hidSystemState)
+        return real.intersection([.maskShift, .maskControl, .maskAlternate, .maskCommand])
+            .subtracting(Keys.recentlySent ? [.maskShift, .maskControl, .maskAlternate, .maskCommand] : [])
+    }
+
     static var location: CGPoint { CGEvent(source: nil)?.location ?? .zero }
 
     // Keeps the pointer on a screen (screens can be side by side, any size).
@@ -70,6 +77,7 @@ enum Pointer {
         let to = clamp(CGPoint(x: location.x + dx, y: location.y + dy))
         let type: CGEventType = dragging ? .leftMouseDragged : .mouseMoved
         let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: to, mouseButton: .left)
+        event?.flags = held
         event?.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx))
         event?.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy))
         event?.post(tap: .cghidEventTap)
@@ -77,6 +85,9 @@ enum Pointer {
 
     static func button(_ type: CGEventType, _ button: CGMouseButton, count: Int = 1) {
         let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: location, mouseButton: button)
+        // Only the keys really held on the Mac's keyboard: a Control left over from a shortcut sent here
+        // would make a click a right-click (Control-click).
+        event?.flags = held
         event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
         event?.post(tap: .cghidEventTap)
     }
@@ -124,9 +135,13 @@ enum Pointer {
 // MARK: Keys
 
 enum Keys {
-    static let source = CGEventSource(stateID: .hidSystemState)
+    // Shortcuts use their own event source, so their modifiers never leak into clicks.
+    static let source = CGEventSource(stateID: .privateState)
+    static var lastSent = Date.distantPast
+    static var recentlySent: Bool { Date().timeIntervalSince(lastSent) < 1 }
 
     static func press(_ key: CGKeyCode, _ flags: CGEventFlags = []) {
+        lastSent = Date()
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
             event?.flags = flags
