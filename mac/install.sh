@@ -29,16 +29,21 @@ if [ ! -x "$BIN" ] || [ "$(cat "$DIR/source.sum" 2>/dev/null)" != "$SUM" ]; then
   <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 EOF
-  # Signed with your Apple Development certificate (the one Xcode uses for the iPhone app), macOS keeps the
-  # helper's permissions across rebuilds. Without one, it falls back to an ad-hoc signature, which loses them.
-  if codesign -s "${SIGN:-Apple Development}" -f --deep "$APP"; then
-    echo "Signed with your Apple Development certificate."
-  else
-    codesign -s - -f --deep "$APP" >/dev/null 2>&1 || true
-    echo "No Apple Development certificate found: signed ad-hoc (permission must be re-added after each rebuild)."
-  fi
+  codesign -s - -f --deep "$APP" >/dev/null 2>&1 || true
   echo "$SUM" > "$DIR/source.sum"
   NEW=1
+fi
+
+# Signed with your Apple Development certificate (the one Xcode uses for the iPhone app), macOS keeps the
+# helper's permissions across rebuilds. Done whenever it isn't signed that way yet, rebuilt or not.
+if codesign -dv "$APP" 2>&1 | grep -q "Signature=adhoc"; then
+  if codesign -s "${SIGN:-Apple Development}" -f --deep "$APP"; then
+    echo "Signed with your Apple Development certificate."
+    NEW=1
+  else
+    codesign -s - -f --deep "$APP" >/dev/null 2>&1 || true
+    echo "Couldn't sign with an Apple Development certificate (see the error above): signed ad-hoc."
+  fi
 fi
 # The old helper outside an app, from before.
 rm -f "$DIR/tvremote-mac"
