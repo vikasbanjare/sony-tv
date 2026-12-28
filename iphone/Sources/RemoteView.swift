@@ -43,6 +43,19 @@ struct RemoteView: View {
                         .accessibilityHidden(tab != .mac)
                 }
                 .frame(maxHeight: .infinity)
+                .onReceive(NotificationCenter.default.publisher(for: .useTV)) { note in
+                    guard let ip = note.object as? String else { return }
+                    tv.host = ip
+                    tab = .remote
+                    Task { await tv.connect(searchIfLost: false) }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .showTab)) { note in
+                    switch note.object as? String {
+                    case "mac": tab = .mac
+                    case "lights": tab = .lights
+                    default: tab = .remote
+                    }
+                }
                 dock
             }
         }

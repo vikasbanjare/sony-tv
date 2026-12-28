@@ -32,6 +32,7 @@ struct LightsView: View {
     @State private var speed = 100
     @State private var editingMoment: MomentID?
     @State private var runningMoment: MomentID?
+    @State private var showNetwork = false
     @Environment(\.scenePhase) private var phase
 
     private enum PlaceNaming: Identifiable { case new, rename; var id: Self { self } }
@@ -44,10 +45,10 @@ struct LightsView: View {
                     topRow
                     if !bus.lights.isEmpty { moments }
                     if !bus.rooms.isEmpty { roomRow }
+                    if !bus.lights.isEmpty { brightnessRow }
                     if !bus.lights.isEmpty { scenes }
                     grid
                     if !bus.lights.isEmpty {
-                        brightnessRow
                         colourRow
                         bulbScenes
                     }
@@ -75,7 +76,10 @@ struct LightsView: View {
         .onChange(of: hue) { _, _ in colourTouched = true; sendPick() }
         .onChange(of: white) { _, _ in colourTouched = true; sendPick() }
         // Each time the app opens: if this is another Wi-Fi (a friend's place), its lights show up by themselves.
-        .task { await bus.scan() }
+        .task {
+            if UserDefaults.standard.bool(forKey: "openNetwork") { showNetwork = true }   // for screenshots
+            await bus.scan()
+        }
         .onChange(of: phase) { _, now in if now == .active { Task { await bus.scan() } } }
         .alert(naming == .rename ? "Rename this place" : "New place", isPresented: Binding(
             get: { naming != nil }, set: { if !$0 { naming = nil } })) {
@@ -114,6 +118,7 @@ struct LightsView: View {
         } message: {
             Text("\(bus.toName.first?.name ?? "A lamp") is blinking now. Give it a name you'll recognise.")
         }
+        .sheet(isPresented: $showNetwork) { NetworkView(bus: bus).presentationDragIndicator(.visible) }
         .fullScreenCover(isPresented: $syncing) { SyncView(bus: bus) }
         .sheet(item: $calibrating) { light in CalibrateView(light: light, bus: bus) }
         .sheet(item: $controlling) { ref in
@@ -288,7 +293,7 @@ struct LightsView: View {
                 placeMenu
             }
             Spacer()
-            SoftCircle(symbol: "arrow.triangle.2.circlepath", size: 48) { Task { await bus.scan() } }
+            SoftCircle(symbol: "wifi", size: 48) { showNetwork = true }
                 .disabled(bus.scanning)
                 .opacity(bus.scanning ? 0.5 : 1)
                 .accessibilityLabel("Look for lights again")
@@ -531,21 +536,31 @@ struct LightsView: View {
     // "Brightness · all lamps that are on 80%" over a dotted slider.
     private var brightnessRow: some View {
         VStack(spacing: 4) {
-            HStack {
-                HStack(spacing: 0) {
-                    Text("Brightness").foregroundStyle(Look.ink(scheme))
-                    Text(bus.room.map { " · \($0)" } ?? " · all lamps that are on").foregroundStyle(Look.mute(scheme)).lineLimit(1)
+            // Master: every light in the room picked (or the whole place) on or off, and their brightness.
+            let scoped = bus.inScope
+            let lit = scoped.filter(\.on).count
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(bus.room ?? "All lights").font(.system(size: 17, weight: .medium)).foregroundStyle(Look.ink(scheme))
+                    Text("\(lit) of \(scoped.count) on · \(brightness)%")
+                        .font(.system(size: 13)).foregroundStyle(Look.mute(scheme)).monospacedDigit()
+                        .contentTransition(.numericText())
                 }
                 Spacer()
-                Text("\(brightness)%").foregroundStyle(Look.ink(scheme)).monospacedDigit()
-                    .contentTransition(.numericText())
+                Toggle("", isOn: Binding(get: { lit > 0 }, set: { on in
+                    haptic(.medium)
+                    scene = nil
+                    bus.setAllPower(on)
+                }))
+                .labelsHidden()
+                .tint(Look.green(scheme))
+                .accessibilityLabel(bus.room.map { "\($0) lights" } ?? "All lights")
             }
-            .font(.system(size: 15))
             DotMeter(value: $brightness, range: 10...100, dot: 3.2, gap: 5, color: Look.ink(scheme)) { scene = nil }
         }
         .padding(.horizontal, 22)
         .padding(.top, 16)
-        .padding(.bottom, 6)
+        .padding(.bottom, 8)
         .soft(30)
     }
 
