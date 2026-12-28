@@ -160,6 +160,31 @@ struct TVOpenApp: AppIntent {
     }
 }
 
+struct RunMoment: AppIntent {
+    static let title: LocalizedStringResource = "Start a Moment"
+    static let description = IntentDescription("Sets the TV and the lights together, e.g. Movie night.")
+    static let openAppWhenRun = false
+
+    @Parameter(title: "Moment", default: .movie)
+    var moment: MomentID
+
+    @MainActor func perform() async throws -> some IntentResult {
+        await MomentRunner.run(moment)
+        return .result()
+    }
+}
+
+struct LightsOff: AppIntent {
+    static let title: LocalizedStringResource = "Turn Lights Off"
+    static let openAppWhenRun = false
+
+    @MainActor func perform() async throws -> some IntentResult {
+        LightBus().setAllPower(false)
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        return .result()
+    }
+}
+
 // These show up by themselves in the Shortcuts app, in Siri, and in the list of controls you can put on
 // the Lock Screen and in Control Center (pick "Shortcut", then one of these).
 struct TVShortcuts: AppShortcutsProvider {
@@ -189,5 +214,11 @@ struct TVShortcuts: AppShortcutsProvider {
                     phrases: ["Open \(\.$app) on the TV with \(.applicationName)",
                               "Open the TV app with \(.applicationName)"],
                     shortTitle: "Open on TV", systemImageName: "play.tv.fill")
+        AppShortcut(intent: RunMoment(),
+                    phrases: ["Start \(\.$moment) with \(.applicationName)", "\(\.$moment) with \(.applicationName)"],
+                    shortTitle: "Moment", systemImageName: "sparkles")
+        AppShortcut(intent: LightsOff(),
+                    phrases: ["Turn off the lights with \(.applicationName)"],
+                    shortTitle: "Lights Off", systemImageName: "lightbulb.slash")
     }
 }

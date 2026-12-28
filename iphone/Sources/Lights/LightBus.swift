@@ -43,6 +43,9 @@ struct Light: Identifiable, Hashable, Codable {
     var kelvin: Int? = nil
     var hue: Double? = nil
     var saturation: Double? = nil
+    var room: String? = nil     // "Living room", "Bedroom"... within the place
+    var sceneId: Int? = nil     // showing one of the bulb's own scenes (WizScene), at this speed
+    var speed: Int? = nil
     var id: String { kind.rawValue + "@" + ip }
 
     var brand: String {
@@ -85,6 +88,7 @@ final class LightBus: ObservableObject {
             lights = saved
             save()
         }
+        loadSaved()
     }
 
     // MARK: Places (home, a friend's flat, ...): each keeps its own lights.
@@ -95,8 +99,10 @@ final class LightBus: ObservableObject {
         save()
         place = name
         lights = byPlace[name] ?? []
+        room = nil
         message = nil
         save()
+        loadSaved()
     }
 
     @discardableResult
@@ -116,6 +122,9 @@ final class LightBus: ObservableObject {
         guard !title.isEmpty, title != place, !places.contains(title),
               let index = places.firstIndex(of: place) else { return }
         byPlace[title] = byPlace.removeValue(forKey: place) ?? lights
+        if let data = UserDefaults.standard.data(forKey: "savedScenes." + place) {
+            UserDefaults.standard.set(data, forKey: "savedScenes." + title)
+        }
         places[index] = title
         place = title
         save()
@@ -129,6 +138,7 @@ final class LightBus: ObservableObject {
         place = places[max(0, index - 1)]
         lights = byPlace[place] ?? []
         save()
+        loadSaved()
     }
 
     // Looks at every address on this Wi-Fi for WiZ and Yeelight lights (a few seconds).
@@ -187,6 +197,9 @@ final class LightBus: ObservableObject {
                 lamp.kelvin = old.kelvin
                 lamp.hue = old.hue
                 lamp.saturation = old.saturation
+                lamp.room = old.room
+                lamp.sceneId = old.sceneId
+                lamp.speed = old.speed
                 all[index] = lamp
             } else {
                 var lamp = Light(kind: .wiz, ip: ip, name: "WiZ light " + String(mac.suffix(4)).uppercased())
@@ -285,7 +298,7 @@ final class LightBus: ObservableObject {
     }
 
     func setAllPower(_ on: Bool) {
-        for light in lights { setPower(light, on) }
+        for light in lights where inRoom(light) { setPower(light, on) }
     }
 
     // Colour (0-1 each) and brightness (0-1) for every light that's on. "live" is the TV sync:
@@ -298,13 +311,14 @@ final class LightBus: ObservableObject {
             guard Date().timeIntervalSince(lastLive) >= 1.0 / 12 else { return }
             lastLive = Date()
         }
-        for light in lights where light.on {
+        for light in lights where light.on && inRoom(light) {
             send(light, r: r, g: g, b: b, brightness: brightness, live: live, white: white, temp: temp)
         }
         guard !live else { return }
         // Remember it on each lamp that's on, so its own controls start from here.
         let (h, sat) = LightColour.hueSaturation(r: r, g: g, b: b)
-        for index in lights.indices where lights[index].on {
+        for index in lights.indices where lights[index].on && inRoom(lights[index]) {
+            lights[index].sceneId = nil
             lights[index].level = max(1, min(100, Int((brightness * 100).rounded())))
             if white { lights[index].kelvin = temp; lights[index].hue = nil; lights[index].saturation = nil }
             else { lights[index].kelvin = nil; lights[index].hue = h; lights[index].saturation = sat }
@@ -329,6 +343,7 @@ final class LightBus: ObservableObject {
             sendPower(lights[index], true)
         }
         lights[index].level = level
+        lights[index].sceneId = nil
         switch shade {
         case .white(let k):
             lights[index].kelvin = k; lights[index].hue = nil; lights[index].saturation = nil
@@ -427,6 +442,109 @@ final class LightBus: ObservableObject {
         let link = YeelightLink(ip: ip)
         yeelights[ip] = link
         return link
+    }
+
+    // MARK: Rooms within the place. The shared controls and scenes act on the room picked (nil: every lamp).
+
+    @Published var room: String?
+    var rooms: [String] { Array(Set(lights.compactMap(\.room))).sorted() }
+    var inScope: [Light] { lights.filter(inRoom) }
+    func inRoom(_ light: Light) -> Bool { room == nil || light.room == room }
+
+    func setRoom(_ light: Light, _ name: String?) {
+        guard let index = lights.firstIndex(where: { $0.id == light.id }) else { return }
+        let trimmed = name?.trimmingCharacters(in: .whitespaces)
+        lights[index].room = trimmed?.isEmpty == false ? trimmed : nil
+        if let room, !rooms.contains(room) { self.room = nil }
+        save()
+    }
+
+    // MARK: The bulbs' own scenes
+
+    func setScene(_ scene: WizScene, speed: Int = 100, level: Int) {
+        for index in lights.indices where inRoom(lights[index]) {
+            lights[index].on = true
+            lights[index].sceneId = scene.id
+            lights[index].speed = speed
+            lights[index].level = max(10, min(100, level))
+            sendScene(lights[index])
+        }
+        save()
+    }
+
+    // The speed of the scenes showing in the room picked (10 slow - 200 fast).
+    func setSpeed(_ speed: Int) {
+        for index in lights.indices where inRoom(lights[index]) && lights[index].on && lights[index].sceneId != nil {
+            lights[index].speed = speed
+            sendScene(lights[index])
+        }
+        save()
+    }
+
+    private func sendScene(_ light: Light) {
+        guard let id = light.sceneId, let scene = WizScene.find(id) else { return }
+        let dim = max(10, min(100, light.level ?? 80))
+        switch light.kind {
+        case .wiz:
+            wiz.send(#"{"method":"setPilot","params":{"state":true,"sceneId":\#(id),"speed":\#(light.speed ?? 100),"dimming":\#(dim)}}"#,
+                     to: light.ip)
+        case .yeelight:
+            sendPower(light, true)
+            let (r, g, b) = scene.rgb
+            send(light, r: r, g: g, b: b, brightness: Double(dim) / 100, live: false, white: false)
+        }
+    }
+
+    // MARK: Scenes you save (per place)
+
+    @Published private(set) var saved: [SavedScene] = []
+    private var savedKey: String { "savedScenes." + place }
+
+    private func loadSaved() {
+        saved = UserDefaults.standard.data(forKey: savedKey)
+            .flatMap { try? JSONDecoder().decode([SavedScene].self, from: $0) } ?? []
+    }
+
+    private func storeSaved() {
+        if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: savedKey) }
+    }
+
+    // Saves how the lamps in the room picked are set now, under that name (replacing one with the same name).
+    func saveScene(_ name: String) {
+        let title = name.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return }
+        let shots = inScope.map { lamp in
+            LampShot(key: lamp.mac ?? lamp.id, on: lamp.on, level: lamp.level ?? 80, kelvin: lamp.kelvin, hue: lamp.hue,
+                     saturation: lamp.saturation, sceneId: lamp.sceneId, speed: lamp.speed)
+        }
+        saved.removeAll { $0.name == title }
+        saved.append(SavedScene(name: title, lamps: shots))
+        storeSaved()
+    }
+
+    func deleteScene(_ name: String) {
+        saved.removeAll { $0.name == name }
+        storeSaved()
+    }
+
+    func applySaved(_ scene: SavedScene) {
+        for shot in scene.lamps {
+            guard let index = lights.firstIndex(where: { ($0.mac ?? $0.id) == shot.key }) else { continue }
+            let lamp = lights[index]
+            if !shot.on { setPower(lamp, false); continue }
+            if let id = shot.sceneId {
+                lights[index].on = true
+                lights[index].sceneId = id
+                lights[index].speed = shot.speed
+                lights[index].level = shot.level
+                sendScene(lights[index])
+            } else if let h = shot.hue, let sat = shot.saturation {
+                setLamp(lamp, level: shot.level, shade: .colour(h, sat))
+            } else {
+                setLamp(lamp, level: shot.level, shade: .white(shot.kelvin ?? 2700))
+            }
+        }
+        save()
     }
 
     private func save() {

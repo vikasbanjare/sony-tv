@@ -20,6 +20,8 @@ struct LampView: View {
     @State private var settle: Task<Void, Never>?
     @State private var lastLive = Date.distantPast
     @State private var loaded = false
+    @State private var newRoom = false
+    @State private var roomName = ""
 
     private var light: Light? { bus.lights.first { $0.id == lightID } }
 
@@ -195,6 +197,29 @@ struct LampView: View {
     private func moreCard(_ light: Light) -> some View {
         VStack(spacing: 0) {
             row("light.beacon.max", "Blink, to find it") { bus.blink(light) }
+            Divider().padding(.leading, 52)
+            HStack {
+                Image(systemName: "square.split.2x2").frame(width: 30)
+                Text("Room")
+                Spacer()
+                Menu {
+                    Button("No room") { bus.setRoom(light, nil) }
+                    ForEach(bus.rooms, id: \.self) { room in Button(room) { bus.setRoom(light, room) } }
+                    Divider()
+                    Button("New room…", systemImage: "plus") { newRoom = true }
+                } label: {
+                    Text(light.room ?? "None").foregroundStyle(Look.mute(scheme))
+                }
+            }
+            .font(.system(size: 15))
+            .foregroundStyle(Look.ink(scheme))
+            .padding(.horizontal, 16)
+            .frame(height: 54)
+            .alert("New room", isPresented: $newRoom) {
+                TextField("e.g. Living room", text: $roomName)
+                Button("Cancel", role: .cancel) { roomName = "" }
+                Button("Add") { bus.setRoom(light, roomName); roomName = "" }
+            }
             Divider().padding(.leading, 52)
             HStack {
                 Image(systemName: "tv").frame(width: 30)

@@ -169,6 +169,20 @@ final class Bravia: ObservableObject {
         }
     }
 
+    // Turns the TV on whatever state it's in (standby, or deep standby by waking it), and waits for it.
+    func turnOn() async {
+        await connect()
+        if state == .standby {
+            try? await ssip.control("POWR", "0000000000000001")
+            state = .on
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+        } else if case .failed = state, fix == .wake {
+            wake()
+            for _ in 0..<50 where state == .connecting { try? await Task.sleep(nanoseconds: 500_000_000) }
+            if state == .on { try? await Task.sleep(nanoseconds: 2_500_000_000) }
+        }
+    }
+
     func setInput(_ port: Int) {
         input = port
         enqueue { try await self.ssip.control("INPT", String(format: "%08d%08d", 1, port)) }
@@ -234,6 +248,7 @@ final class Bravia: ObservableObject {
            let rows = result.first as? [[String: Any]], let row = rows.first {
             pictureMode = row["currentValue"] as? String
             pictureModes = (row["candidate"] as? [[String: Any]] ?? []).compactMap { $0["value"] as? String }
+            UserDefaults.standard.set(pictureModes, forKey: "pictureModes")
         }
     }
 
@@ -443,7 +458,7 @@ final class Bravia: ObservableObject {
         UserDefaults.standard.set(rows, forKey: "tvApps")
     }
 
-    nonisolated private static func savedApps() -> [TVApp]? {
+    nonisolated static func savedApps() -> [TVApp]? {
         guard let rows = UserDefaults.standard.array(forKey: "tvApps") as? [[String]], !rows.isEmpty else { return nil }
         let list = rows.compactMap { r -> TVApp? in
             guard r.count == 4, let bg = UInt32(r[2]), let fg = UInt32(r[3]) else { return nil }

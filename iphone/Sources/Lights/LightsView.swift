@@ -26,6 +26,12 @@ struct LightsView: View {
     @State private var naming: PlaceNaming?
     @State private var placeName = ""
     @State private var lampName = ""
+    @State private var savingScene = false
+    @State private var sceneName = ""
+    @State private var allBulbScenes = false
+    @State private var speed = 100
+    @State private var editingMoment: MomentID?
+    @State private var runningMoment: MomentID?
     @Environment(\.scenePhase) private var phase
 
     private enum PlaceNaming: Identifiable { case new, rename; var id: Self { self } }
@@ -36,13 +42,16 @@ struct LightsView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     topRow
-                    syncPill
+                    if !bus.lights.isEmpty { moments }
+                    if !bus.rooms.isEmpty { roomRow }
                     if !bus.lights.isEmpty { scenes }
                     grid
                     if !bus.lights.isEmpty {
                         brightnessRow
                         colourRow
+                        bulbScenes
                     }
+                    syncPill
                     if let message = bus.message {
                         Caption(message).frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -63,8 +72,8 @@ struct LightsView: View {
             .scrollIndicators(.hidden)
         }
         .onChange(of: brightness) { _, _ in sendPick() }
-        .onChange(of: hue) { _, _ in sendPick() }
-        .onChange(of: white) { _, _ in sendPick() }
+        .onChange(of: hue) { _, _ in colourTouched = true; sendPick() }
+        .onChange(of: white) { _, _ in colourTouched = true; sendPick() }
         // Each time the app opens: if this is another Wi-Fi (a friend's place), its lights show up by themselves.
         .task { await bus.scan() }
         .onChange(of: phase) { _, now in if now == .active { Task { await bus.scan() } } }
@@ -85,6 +94,14 @@ struct LightsView: View {
         .onChange(of: active ? bus.toName.first?.id : nil, initial: true) { _, id in
             if id != nil, let lamp = bus.toName.first { bus.blink(lamp) }
         }
+        .alert("Save this scene", isPresented: $savingScene) {
+            TextField("e.g. Reading", text: $sceneName)
+            Button("Cancel", role: .cancel) { sceneName = "" }
+            Button("Save") { bus.saveScene(sceneName); scene = sceneName.trimmingCharacters(in: .whitespaces); sceneName = "" }
+        } message: {
+            Text(bus.room.map { "Saves how the \($0) lamps are set now." } ?? "Saves how every lamp is set now.")
+        }
+        .sheet(item: $editingMoment) { id in MomentEditor(id: id, bus: bus).presentationDetents([.large]) }
         .alert("Which lamp is blinking?", isPresented: Binding(
             get: { active && naming == nil && bus.toName.first != nil }, set: { _ in })) {
             TextField("e.g. Sofa lamp", text: $lampName)
@@ -109,6 +126,129 @@ struct LightsView: View {
     }
 
     // MARK: Pieces
+
+    // The bulb scene showing in the room picked, if any.
+    private var activeScene: Int? { bus.inScope.first { $0.on && $0.sceneId != nil }?.sceneId }
+    @State private var colourTouched = false
+
+    // Movie night, Gaming, Bedtime: the TV and the lights in one tap. Hold one to change what it does.
+    private var moments: some View {
+        HStack(spacing: 10) {
+            ForEach(MomentID.allCases) { id in
+                let moment = Moment.load(id)
+                Button {
+                    haptic(.medium)
+                    runningMoment = id
+                    scene = nil
+                    Task { await MomentRunner.run(id, bus: bus); runningMoment = nil }
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Image(systemName: id.symbol).font(.system(size: 17))
+                            Spacer()
+                            if runningMoment == id { ProgressView().controlSize(.mini) }
+                        }
+                        Text(id.title).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                        Text(moment.summary).font(.system(size: 11)).foregroundStyle(Look.mute(scheme)).lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .foregroundStyle(Look.ink(scheme))
+                    .padding(12)
+                    .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+                    .glass(22)
+                }
+                .buttonStyle(Pressable())
+                .contextMenu {
+                    Button("Edit \(id.title)…", systemImage: "slider.horizontal.3") { editingMoment = id }
+                }
+                .accessibilityHint("Sets the TV and the lights. Touch and hold to edit.")
+            }
+        }
+    }
+
+    // All lamps, or one room's.
+    private var roomRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach([nil] + bus.rooms.map(Optional.some), id: \.self) { room in
+                    let on = bus.room == room
+                    Button {
+                        haptic()
+                        bus.room = room
+                        scene = nil
+                    } label: {
+                        Text(room ?? "All rooms")
+                            .font(.system(size: 13, weight: on ? .semibold : .regular))
+                            .foregroundStyle(on ? Look.page(scheme) : Look.ink(scheme))
+                            .padding(.horizontal, 14)
+                            .frame(height: 32)
+                            .background(Capsule().fill(on ? Look.ink(scheme) : Look.ink(scheme).opacity(0.07)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    // The scenes built into the bulbs, as colour swatches, with a speed for the moving ones.
+    private var bulbScenes: some View {
+        let shown = allBulbScenes ? WizScene.all : Array(WizScene.all.prefix(6))
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Bulb scenes").foregroundStyle(Look.ink(scheme))
+                Spacer()
+                Button(allBulbScenes ? "Fewer" : "All \(WizScene.all.count)") {
+                    withAnimation(.snappy) { allBulbScenes.toggle() }
+                }
+                .foregroundStyle(Look.mute(scheme))
+            }
+            .font(.system(size: 15))
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                ForEach(shown) { item in
+                    let on = activeScene == item.id
+                    Button {
+                        haptic(.medium)
+                        scene = nil
+                        colourTouched = false
+                        bus.setScene(item, speed: speed, level: brightness)
+                    } label: {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(LinearGradient(colors: item.colours.map { Color(hex: $0) },
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(height: 58)
+                            .overlay(alignment: .bottomLeading) {
+                                Text(item.name)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .shadow(color: .black.opacity(0.35), radius: 3)
+                                    .padding(8)
+                            }
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Look.ink(scheme), lineWidth: on ? 2 : 0))
+                    }
+                    .buttonStyle(Pressable())
+                    .accessibilityLabel(item.name)
+                    .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            if activeScene != nil {
+                VStack(spacing: 4) {
+                    HStack {
+                        Text("Speed").foregroundStyle(Look.ink(scheme))
+                        Spacer()
+                        Text(speed < 70 ? "Slow" : speed > 140 ? "Fast" : "Medium").foregroundStyle(Look.mute(scheme))
+                    }
+                    .font(.system(size: 14))
+                    DotMeter(value: $speed, range: 10...200, dot: 3.2, gap: 5, color: Look.ink(scheme)) {}
+                        .frame(height: 30)
+                        .onChange(of: speed) { _, now in bus.setSpeed(now) }
+                }
+            }
+        }
+        .padding(18)
+        .soft(28)
+    }
 
     private var onCount: Int { bus.lights.filter(\.on).count }
 
@@ -200,7 +340,7 @@ struct LightsView: View {
     private var scenes: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
-                ForEach(["All off", "Movie", "Evening", "Bright"], id: \.self) { name in
+                ForEach(["All off", "Movie", "Evening", "Bright"] + bus.saved.map(\.name), id: \.self) { name in
                     let on = scene == name
                     Button {
                         haptic(.medium)
@@ -216,7 +356,25 @@ struct LightsView: View {
                     }
                     .buttonStyle(Pressable())
                     .accessibilityAddTraits(on ? .isSelected : [])
+                    .contextMenu {
+                        if bus.saved.contains(where: { $0.name == name }) {
+                            Button("Delete \(name)", systemImage: "trash", role: .destructive) { bus.deleteScene(name) }
+                        }
+                    }
                 }
+                Button {
+                    haptic()
+                    savingScene = true
+                } label: {
+                    Label("Save", systemImage: "plus")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Look.ink(scheme))
+                        .padding(.horizontal, 16)
+                        .frame(height: 40)
+                        .glass(20)
+                }
+                .buttonStyle(Pressable())
+                .accessibilityLabel("Save the lamps as a scene")
             }
             .padding(.vertical, 4)
         }
@@ -227,6 +385,8 @@ struct LightsView: View {
 
     private func apply(_ name: String) {
         scene = name
+        colourTouched = true
+        if let saved = bus.saved.first(where: { $0.name == name }) { bus.applySaved(saved); return }
         switch name {
         case "All off":
             bus.setAllPower(false)
@@ -329,6 +489,10 @@ struct LightsView: View {
 
     // A lamp set by hand glows in its own colour.
     private func tileColours(_ light: Light) -> [Color]? {
+        if let id = light.sceneId, let scene = WizScene.find(id) {
+            let a = Color(hex: scene.colours[0]), b = Color(hex: scene.colours[1])
+            return [b, a, a.opacity(0.75), b.opacity(0.4)]
+        }
         if let h = light.hue, let sat = light.saturation {
             return [Color(hue: h / 360, saturation: min(1, sat * 1.05), brightness: 0.72),
                     Color(hue: h / 360, saturation: sat * 0.9, brightness: 0.88),
@@ -348,7 +512,7 @@ struct LightsView: View {
             HStack {
                 HStack(spacing: 0) {
                     Text("Brightness").foregroundStyle(Look.ink(scheme))
-                    Text(" · all lamps that are on").foregroundStyle(Look.mute(scheme)).lineLimit(1)
+                    Text(bus.room.map { " · \($0)" } ?? " · all lamps that are on").foregroundStyle(Look.mute(scheme)).lineLimit(1)
                 }
                 Spacer()
                 Text("\(brightness)%").foregroundStyle(Look.ink(scheme)).monospacedDigit()
@@ -413,6 +577,16 @@ struct LightsView: View {
     // Sends the colour now (at most 12 times a second while dragging), then once more when you stop,
     // so the last value always arrives.
     private func sendPick() {
+        // Showing a bulb scene: brightness changes keep the scene.
+        if let id = activeScene, let scene = WizScene.find(id), !colourTouched {
+            settleSend?.cancel()
+            settleSend = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard !Task.isCancelled else { return }
+                bus.setScene(scene, speed: speed, level: brightness)
+            }
+            return
+        }
         var r: CGFloat = 1, g: CGFloat = 1, b: CGFloat = 1, a: CGFloat = 1
         if let white {
             if white < 4000 { r = 1; g = 0.78; b = 0.5 }
