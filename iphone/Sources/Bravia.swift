@@ -125,6 +125,7 @@ final class Bravia: ObservableObject {
         if savedMAC == nil || savedNetwork != TVFinder.network() { await learnMAC() }
         Task { await self.loadApps() }
         Task { await self.loadInputsAndPicture() }
+        Task { await self.refreshSleep() }
     }
 
     // Looks for the TV: the one saved for this Wi-Fi, else any Sony TV on it. True when one answered.
@@ -327,6 +328,29 @@ final class Bravia: ObservableObject {
                      + "cd ~/sony-tv && git pull && sh build.sh && sh install.sh " + address)
             }
         }
+    }
+
+    // Minutes left on the TV's sleep timer (0: off); the timer itself runs on the TV.
+    @Published private(set) var sleepMinutes = 0
+
+    func setSleep(_ minutes: Int) {
+        Task {
+            do {
+                if try await helper.sleep(in: minutes) {
+                    sleepMinutes = minutes
+                    show(minutes == 0 ? "Sleep timer off." : "The TV will turn off in \(minutes) minutes.")
+                } else {
+                    show("The TV didn't take the sleep timer.")
+                }
+            } catch {
+                show("The sleep timer needs the latest TV home screen. Update it from the Mac: "
+                     + "cd ~/sony-tv && git pull && sh build.sh && sh install.sh " + address)
+            }
+        }
+    }
+
+    func refreshSleep() async {
+        if let left = try? await helper.sleepLeft() { sleepMinutes = left }
     }
 
     @Published private(set) var notice: String?

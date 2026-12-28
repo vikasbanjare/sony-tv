@@ -25,6 +25,7 @@ if [ ! -x "$BIN" ] || [ "$(cat "$DIR/source.sum" 2>/dev/null)" != "$SUM" ]; then
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Shows what Music or Spotify is playing on your iPhone, with play and skip.</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 EOF

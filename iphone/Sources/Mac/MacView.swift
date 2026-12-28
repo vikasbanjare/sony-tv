@@ -19,6 +19,9 @@ struct MacView: View {
     @State private var hint: String?
     @State private var hintTask: Task<Void, Never>?
     @AppStorage("macPadUses") private var uses = 0
+    // Sticky modifiers: tap ⌘ then a key (or type) to send ⌘+key; they let go after one use.
+    @State private var mods: UInt64 = 0
+    private static let cmd: UInt64 = 1 << 20, opt: UInt64 = 1 << 19, ctrl: UInt64 = 1 << 18, shift: UInt64 = 1 << 17
 
     var body: some View {
         VStack(spacing: 12) {
@@ -32,6 +35,8 @@ struct MacView: View {
                     .foregroundStyle(Look.mute(scheme))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let now = mac.playing { playingStrip(now) }
+            if !mac.apps.isEmpty { appRow }
             MacPad(link: mac, did: say)
                 .overlay(alignment: .top) { padLabel }
                 .overlay(alignment: .bottom) { padHint }
@@ -40,6 +45,7 @@ struct MacView: View {
                     .fill(LinearGradient(colors: Look.pad(scheme), startPoint: .top, endPoint: .bottom)))
                 .overlay(RoundedRectangle(cornerRadius: 34, style: .continuous).stroke(Look.edge(scheme), lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+            modifierStrip
             keys
         }
         .padding(.horizontal, 20)
@@ -52,8 +58,11 @@ struct MacView: View {
         .alert("Type on your Mac", isPresented: $typing) {
             TextField("Text", text: $typed)
             Button("Cancel", role: .cancel) { typed = "" }
-            Button("Send") { mac.type(typed); typed = "" }
-            Button("Send + Return") { mac.type(typed + "\n"); typed = "" }
+            Button(mods == 0 ? "Send" : "Send with \(modNames)") {
+                if mods == 0 { mac.type(typed) } else { mac.chord(mods, typed); mods = 0 }
+                typed = ""
+            }
+            Button("Send + Return") { mac.type(typed + "\n"); typed = ""; mods = 0 }
         }
     }
 
@@ -74,6 +83,18 @@ struct MacView: View {
             Spacer()
             SoftCircle(symbol: "keyboard", size: 48) { typing = true }
                 .accessibilityLabel("Type on your Mac")
+            Menu {
+                Button("Lock screen", systemImage: "lock") { mac.key("lock") }
+                Button("Turn display off", systemImage: "display") { mac.key("displayoff") }
+                Button("Sleep", systemImage: "moon.zzz") { mac.key("sleep") }
+            } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Look.ink(scheme))
+                    .frame(width: 48, height: 48)
+                    .glass(24)
+            }
+            .accessibilityLabel("Lock, display off or sleep")
             Menu {
                 Button("Esc") { mac.key("esc") }
                 Button("Return") { mac.key("return") }
@@ -154,6 +175,107 @@ struct MacView: View {
         }
     }
 
+    // What Spotify or Music is playing on the Mac, with previous, play/pause and next.
+    private func playingStrip(_ now: MacPlaying) -> some View {
+        HStack(spacing: 10) {
+            let bundle = now.app == "Spotify" ? "com.spotify.client" : "com.apple.Music"
+            if let icon = mac.icons[bundle] {
+                Image(uiImage: icon).resizable().frame(width: 30, height: 30)
+            } else {
+                Image(systemName: "music.note").frame(width: 30, height: 30)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(now.title).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                Text(now.artist).font(.system(size: 12)).foregroundStyle(Look.mute(scheme)).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            ForEach([("backward.fill", "previous"), (now.playing ? "pause.fill" : "play.fill", "play"),
+                     ("forward.fill", "next")], id: \.1) { symbol, command in
+                Button { haptic(); mac.key(command) } label: {
+                    Image(systemName: symbol).font(.system(size: 15)).frame(width: 38, height: 38)
+                }
+                .buttonStyle(Pressable())
+            }
+        }
+        .foregroundStyle(Look.ink(scheme))
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .frame(height: 50)
+        .glass(25)
+    }
+
+    // The Mac's open apps: tap one to bring it to the front.
+    private var appRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 10) {
+                ForEach(mac.apps) { app in
+                    Button {
+                        haptic()
+                        mac.openApp(app.bundle)
+                        say(app.name)
+                    } label: {
+                        Group {
+                            if let icon = mac.icons[app.bundle] {
+                                Image(uiImage: icon).resizable()
+                            } else {
+                                Text(String(app.name.prefix(2)))
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(Look.ink(scheme).opacity(0.1)))
+                            }
+                        }
+                        .frame(width: 40, height: 40)
+                        .overlay(alignment: .bottom) {
+                            if app.front { Circle().fill(Look.ink(scheme)).frame(width: 4, height: 4).offset(y: 6) }
+                        }
+                    }
+                    .buttonStyle(Pressable())
+                    .accessibilityLabel(app.name)
+                }
+            }
+            .padding(.vertical, 6)
+            .padding(.horizontal, 2)
+        }
+        .scrollIndicators(.hidden)
+        .frame(height: 52)
+    }
+
+    // esc · ⌘ ⌥ ⌃ ⇧ (sticky) · tab · ← →
+    private var modifierStrip: some View {
+        HStack(spacing: 6) {
+            stripKey("esc") { send(53) }
+            ForEach([("⌘", Self.cmd), ("⌥", Self.opt), ("⌃", Self.ctrl), ("⇧", Self.shift)], id: \.0) { label, bit in
+                stripKey(label, on: mods & bit != 0) { mods ^= bit }
+            }
+            stripKey("tab") { send(48) }
+            stripKey("←") { send(123) }
+            stripKey("→") { send(124) }
+        }
+    }
+
+    private var modNames: String {
+        [("⌘", Self.cmd), ("⌥", Self.opt), ("⌃", Self.ctrl), ("⇧", Self.shift)].filter { mods & $0.1 != 0 }.map(\.0).joined()
+    }
+
+    private func send(_ code: Int) {
+        mac.keyCode(code, flags: mods)
+        mods = 0
+    }
+
+    private func stripKey(_ label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
+        Button { haptic(); action() } label: {
+            Text(label)
+                .font(.system(size: 14, weight: on ? .semibold : .regular))
+                .foregroundStyle(on ? Color.black.opacity(0.85) : Look.ink(scheme))
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(on ? Look.green(scheme) : Look.ink(scheme).opacity(0.07)))
+        }
+        .buttonStyle(Pressable())
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
     private var padLabel: some View {
         Text(hint ?? "Trackpad")
             .font(.system(size: 13, weight: .medium))
@@ -210,6 +332,7 @@ struct MacView: View {
         Button {
             haptic()
             mac.key(command)
+            mods = 0
             say(title)
         } label: {
             VStack(spacing: 5) {

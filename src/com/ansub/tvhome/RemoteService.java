@@ -37,6 +37,8 @@ import java.util.concurrent.TimeUnit;
 //   icon <package>  → the app's own TV banner (its logo) as one line of base64 PNG, or "-"
 //   appicon <package> → the app's square icon, full bleed (no mask), 192×192, base64 PNG, or "-"
 //   ping            → "pong"
+//   sleep <minutes> → turns the TV off (standby) after that many minutes; "sleep 0" cancels. Answers "ok".
+//   sleep?          → minutes left on the sleep timer, or "0"
 //   flash           → answers "ok" (or "no"), then fills the screen for about 2.3 s with black, white,
 //                     black, white, red, green, blue (330 ms each) over whatever is playing, so the
 //                     iPhone's camera can see exactly where the screen is and how it shows each colour.
@@ -137,6 +139,13 @@ public final class RemoteService extends Service {
                     reply = (png == null ? "-" : png) + "\n";
                 } else if (line.equals("flash")) {
                     reply = flash() ? "ok\n" : "no\n";
+                } else if (line.equals("sleep?")) {
+                    long left = sleepAt == 0 ? 0 : Math.max(0, (sleepAt - System.currentTimeMillis() + 59999) / 60000);
+                    reply = left + "\n";
+                } else if (line.startsWith("sleep ")) {
+                    int minutes;
+                    try { minutes = Integer.parseInt(line.substring(6).trim()); } catch (NumberFormatException e) { minutes = -1; }
+                    reply = minutes >= 0 && minutes <= 600 && sleepIn(minutes) ? "ok\n" : "no\n";
                 } else if (line.startsWith("open ")) {
                     reply = open(line.substring(5).trim()) ? "ok\n" : "no\n";
                 } else {
@@ -146,6 +155,32 @@ public final class RemoteService extends Service {
                 out.flush();
             }
         } catch (Exception ignored) {}
+    }
+
+    // MARK: Sleep timer. Runs here on the TV, so it works with the iPhone locked or away. At the end it asks the
+    // TV's own Simple IP control (port 20060, on this TV) for standby.
+    private final Handler sleepHandler = new Handler(Looper.getMainLooper());
+    private volatile long sleepAt;
+    private final Runnable sleepNow = () -> {
+        sleepAt = 0;
+        new Thread(() -> {
+            for (String host : new String[] { "127.0.0.1", "localhost" }) {
+                try (Socket s = new Socket()) {
+                    s.connect(new InetSocketAddress(host, 20060), 2000);
+                    s.getOutputStream().write("*SCPOWR0000000000000000\n".getBytes(StandardCharsets.US_ASCII));
+                    s.getOutputStream().flush();
+                    Thread.sleep(300);
+                    return;
+                } catch (Exception ignored) {}
+            }
+        }).start();
+    };
+
+    private boolean sleepIn(int minutes) {
+        sleepHandler.removeCallbacks(sleepNow);
+        if (minutes == 0) { sleepAt = 0; return true; }
+        sleepAt = System.currentTimeMillis() + minutes * 60000L;
+        return sleepHandler.postDelayed(sleepNow, minutes * 60000L);
     }
 
     private static final int[] FLASH = { Color.BLACK, Color.WHITE, Color.BLACK, Color.WHITE, Color.RED, Color.GREEN, Color.BLUE };

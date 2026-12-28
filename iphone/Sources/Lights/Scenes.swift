@@ -15,7 +15,12 @@ struct WizScene: Identifiable, Hashable {
         return (Double(c >> 16 & 255) / 255, Double(c >> 8 & 255) / 255, Double(c & 255) / 255)
     }
 
-    static func find(_ id: Int) -> WizScene? { all.first { $0.id == id } }
+    static func find(_ id: Int) -> WizScene? { (all + routines).first { $0.id == id } }
+
+    // Timed scenes the bulb runs by itself: a slow fade to off, and a slow sunrise (about 30 minutes each).
+    static let bedtime = WizScene(id: 10, name: "Bedtime fade", colours: [0xFF8A3D, 0x3A1400])
+    static let wakeUp = WizScene(id: 9, name: "Wake-up glow", colours: [0xFFB36B, 0xFFE9C9])
+    static let routines = [bedtime, wakeUp]
 
     // The first six show; the rest behind "All".
     static let all: [WizScene] = [

@@ -1,5 +1,20 @@
 import Foundation
 import Network
+import UIKit
+
+struct MacApp: Identifiable, Hashable {
+    let bundle: String
+    let name: String
+    let front: Bool
+    var id: String { bundle }
+}
+
+struct MacPlaying: Equatable {
+    let app: String
+    let title: String
+    let artist: String
+    let playing: Bool
+}
 
 // Talks to the Mac helper (mac/TVRemoteMac.swift) on the same Wi-Fi: finds it by Bonjour
 // ("_tvmac._udp"), then sends one short text message per packet, each starting with the pairing code.
@@ -11,6 +26,11 @@ final class MacLink: ObservableObject {
     @Published private(set) var macName = ""
     // Your Mac's trackpad settings, as the helper reads them (System Settings → Trackpad).
     @Published private(set) var settings = TrackpadSettings()
+    // The Mac's open apps (with their icons) and what Spotify or Music is playing.
+    @Published private(set) var apps: [MacApp] = []
+    @Published private(set) var icons: [String: UIImage] = [:]
+    @Published private(set) var playing: MacPlaying?
+    private var asked: Set<String> = []
 
     private var browser: NWBrowser?
     private var connection: NWConnection?
@@ -71,8 +91,12 @@ final class MacLink: ObservableObject {
         receive(on: connection)
         // "hi" every 2 s: the Mac answers "ok" (or "badcode"), which shows here as connected.
         pinger = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
                 self?.send("hi")
+                if tick % 2 == 0 { self?.send("np") }
+                if tick % 3 == 0 { self?.send("apps") }
+                tick += 1
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard let self else { return }
                 if case .connected = self.state, Date().timeIntervalSince(self.lastAnswer) > 5 { self.state = .looking }
@@ -86,6 +110,10 @@ final class MacLink: ObservableObject {
                 guard let self else { return }
                 if let data, let text = String(data: data, encoding: .utf8) {
                     self.lastAnswer = Date()
+                    if self.answered(text) {
+                        if error == nil, self.connection === connection { self.receive(on: connection) }
+                        return
+                    }
                     let words = text.split(separator: " ").map(String.init)
                     switch words.first {
                     case "ok": self.state = .connected(self.macName.isEmpty ? "your Mac" : self.macName)
@@ -102,7 +130,44 @@ final class MacLink: ObservableObject {
         }
     }
 
+    // Answers that aren't "ok": the open apps, an icon, what's playing. True when it was one of those.
+    private func answered(_ text: String) -> Bool {
+        if text.hasPrefix("apps\n") || text == "apps" {
+            let list = text.split(separator: "\n").dropFirst().compactMap { line -> MacApp? in
+                let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+                return f.count == 3 ? MacApp(bundle: f[0], name: f[1], front: f[2] == "1") : nil
+            }
+            if list != apps { apps = list }
+            for app in list where !asked.contains(app.bundle) {
+                asked.insert(app.bundle)
+                send("icon " + app.bundle)
+            }
+            return true
+        }
+        if text.hasPrefix("icon ") {
+            let f = text.split(separator: " ", maxSplits: 2).map(String.init)
+            if f.count == 3, let data = Data(base64Encoded: f[2]), let image = UIImage(data: data, scale: 2) {
+                icons[f[1]] = image
+            }
+            return true
+        }
+        if text.hasPrefix("np\t") || text == "np" {
+            let f = text.split(separator: "\t", omittingEmptySubsequences: false).dropFirst().map(String.init)
+            let now = f.count >= 4 ? MacPlaying(app: f[0], title: f[1], artist: f[2], playing: f[3] == "playing") : nil
+            if now != playing { playing = now }
+            return true
+        }
+        return false
+    }
+
     // MARK: Commands
+
+    func openApp(_ bundle: String) { send("open " + bundle) }
+    // Letters with modifiers held, e.g. ⌘ + "w" (flags as CGEventFlags' raw value).
+    func chord(_ flags: UInt64, _ text: String) {
+        send("km \(flags) " + (text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? text))
+    }
+    func keyCode(_ code: Int, flags: UInt64 = 0) { send("kc \(code) \(flags)") }
 
     func send(_ command: String) {
         guard let connection, code.count == 6 else { return }

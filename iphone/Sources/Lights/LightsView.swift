@@ -232,7 +232,29 @@ struct LightsView: View {
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
-            if activeScene != nil {
+            HStack(spacing: 8) {
+                ForEach(WizScene.routines) { item in
+                    let on = activeScene == item.id
+                    Button {
+                        haptic(.medium)
+                        scene = nil
+                        colourTouched = false
+                        bus.setScene(item, level: item.id == WizScene.bedtime.id ? max(brightness, 40) : 100)
+                    } label: {
+                        Label(item.name, systemImage: item.id == WizScene.bedtime.id ? "moon" : "sunrise")
+                            .font(.system(size: 13, weight: on ? .semibold : .regular))
+                            .foregroundStyle(on ? Look.page(scheme) : Look.ink(scheme))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 40)
+                            .background(Capsule().fill(on ? Look.ink(scheme) : Look.ink(scheme).opacity(0.07)))
+                    }
+                    .buttonStyle(Pressable())
+                }
+            }
+            Text("Both take about 30 minutes and run in the bulbs, so the phone can sleep. To start them at a set time: Shortcuts app → Automation → Time of Day → Bedtime Fade or Wake-Up Glow.")
+                .font(.system(size: 11))
+                .foregroundStyle(Look.mute(scheme))
+            if activeScene != nil, !WizScene.routines.contains(where: { $0.id == activeScene }) {
                 VStack(spacing: 4) {
                     HStack {
                         Text("Speed").foregroundStyle(Look.ink(scheme))

@@ -160,6 +160,27 @@ enum Keys {
         }
     }
 
+    static func shell(_ path: String, _ args: [String]) {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = args
+        try? task.run()
+    }
+
+    // A character with modifiers held (sticky ⌘ ⌥ ⌃ ⇧ on the iPhone): its key on a US layout, then the flags.
+    static let codes: [Character: CGKeyCode] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+        "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,
+        "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38,
+        "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, " ": 49, "`": 50,
+    ]
+    static func chord(_ flags: UInt64, _ text: String) {
+        for ch in text.lowercased() {
+            guard let code = codes[ch] else { continue }
+            press(code, CGEventFlags(rawValue: flags))
+        }
+    }
+
     static func open(_ app: String, _ args: [String] = []) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
@@ -198,6 +219,13 @@ enum Keys {
         case "spotlight": press(49, cmd)
         case "screenshot": press(21, [cmd, shift])    // ⌘⇧4: pick an area
         case "lock": press(12, [cmd, ctrl])
+        case "sleep": shell("/usr/bin/pmset", ["sleepnow"])
+        case "displayoff": shell("/usr/bin/pmset", ["displaysleepnow"])
+        case "f11": press(103)
+        case "pageup": press(116)
+        case "pagedown": press(121)
+        case "home": press(115)
+        case "end": press(119)
         case "missioncontrol": open("Mission Control")
         case "appwindows": open("Mission Control", ["2"])
         case "desktop": open("Mission Control", ["1"])
@@ -263,6 +291,62 @@ func trackpadSettings() -> String {
     return values.map { "\($0.0)=\($0.1)" }.joined(separator: " ")
 }
 
+// MARK: Apps and what's playing (answers to the iPhone)
+
+// The apps in the Dock that are open: "bundle id <tab> name <tab> 1 if it's in front", one per line.
+func runningApps() -> String {
+    NSWorkspace.shared.runningApplications
+        .filter { $0.activationPolicy == .regular }
+        .compactMap { app in
+            app.bundleIdentifier.map { "\($0)\t\(app.localizedName ?? $0)\t\(app.isActive ? 1 : 0)" }
+        }
+        .joined(separator: "\n")
+}
+
+// An open app's icon as a PNG in base64, as large as fits in one packet (macOS caps one at 9 KB).
+func appIcon(_ bundle: String) -> String? {
+    guard let icon = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.icon else { return nil }
+    for pixels in [64, 52, 40, 32] {
+        let size = NSSize(width: pixels / 2, height: pixels / 2)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        rep.size = size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        icon.draw(in: NSRect(origin: .zero, size: size))
+        NSGraphicsContext.restoreGraphicsState()
+        if let text = rep.representation(using: .png, properties: [:])?.base64EncodedString(), text.count < 8_800 {
+            return text
+        }
+    }
+    return nil
+}
+
+func activate(_ bundle: String) {
+    NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.activate(options: [.activateAllWindows])
+}
+
+// What Spotify or Music is playing: "app <tab> title <tab> artist <tab> playing|paused", or empty.
+// macOS asks once on the Mac whether TV Remote Helper may read each of them.
+func nowPlaying() -> String {
+    let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+    for (bundle, name) in [("com.spotify.client", "Spotify"), ("com.apple.Music", "Music")] where running.contains(bundle) {
+        let source = """
+        tell application "\(name)"
+            if player state is stopped then return ""
+            set t to current track
+            return "\(name)" & tab & (name of t) & tab & (artist of t) & tab & (player state as string)
+        end tell
+        """
+        var error: NSDictionary?
+        if let text = NSAppleScript(source: source)?.executeAndReturnError(&error).stringValue, !text.isEmpty {
+            return text
+        }
+    }
+    return ""
+}
+
 // MARK: Network
 
 // One message per packet: "<code> <command> [values]".
@@ -288,6 +372,10 @@ func handle(_ text: String) -> Bool {
     case "u": Pointer.up()
     case "k": Keys.run(rest)
     case "t": Keys.type(rest.removingPercentEncoding ?? rest)
+    case "km":   // "km <flags> <text>": letters with modifiers held
+        let bits = rest.split(separator: " ", maxSplits: 1).map(String.init)
+        if bits.count == 2, let flags = UInt64(bits[0]) { Keys.chord(flags, bits[1].removingPercentEncoding ?? bits[1]) }
+    case "open": activate(rest)
     default: break
     }
     return true
@@ -307,10 +395,16 @@ listener.newConnectionHandler = { connection in
             if let data, let text = String(data: data, encoding: .utf8) {
                 let ok = handle(text)
                 // Answers a correct "hi", so the app can show it's connected (or that the code is wrong, or that macOS hasn't allowed it yet).
-                if text.split(separator: " ").dropFirst().first == "hi" {
-                    let answer = ok ? (AXIsProcessTrusted() ? "ok " : "noaccess ") + trackpadSettings() : "badcode"
-                    connection.send(content: Data(answer.utf8), completion: .idempotent)
+                let words = text.split(separator: " ", maxSplits: 2).map(String.init)
+                var answer: String?
+                switch words.dropFirst().first {
+                case "hi": answer = ok ? (AXIsProcessTrusted() ? "ok " : "noaccess ") + trackpadSettings() : "badcode"
+                case "apps" where ok: answer = "apps\n" + runningApps()
+                case "icon" where ok && words.count > 2: answer = appIcon(words[2]).map { "icon \(words[2]) \($0)" }
+                case "np" where ok: answer = "np\t" + nowPlaying()
+                default: break
                 }
+                if let answer { connection.send(content: Data(answer.utf8), completion: .idempotent) }
             }
             if error == nil { receive() } else { connection.cancel() }
         }

@@ -185,6 +185,45 @@ struct LightsOff: AppIntent {
     }
 }
 
+// For a Shortcuts automation at a time of day (Automation → Time of Day): the bulbs then fade by themselves.
+struct BedtimeFade: AppIntent {
+    static let title: LocalizedStringResource = "Bedtime Fade"
+    static let description = IntentDescription("Every lamp dims slowly to off, by itself, over about 30 minutes.")
+    static let openAppWhenRun = false
+    @MainActor func perform() async throws -> some IntentResult {
+        let bus = LightBus()
+        bus.setScene(.bedtime, level: 60)
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        return .result()
+    }
+}
+
+struct WakeUpGlow: AppIntent {
+    static let title: LocalizedStringResource = "Wake-Up Glow"
+    static let description = IntentDescription("Every lamp brightens slowly like a sunrise, by itself, over about 30 minutes.")
+    static let openAppWhenRun = false
+    @MainActor func perform() async throws -> some IntentResult {
+        let bus = LightBus()
+        bus.setScene(.wakeUp, level: 100)
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        return .result()
+    }
+}
+
+struct TVSleepTimer: AppIntent {
+    static let title: LocalizedStringResource = "TV Sleep Timer"
+    static let openAppWhenRun = false
+    @Parameter(title: "Minutes", default: 30, inclusiveRange: (0, 600))
+    var minutes: Int
+    @MainActor func perform() async throws -> some IntentResult {
+        let host = (UserDefaults.standard.string(forKey: "host") ?? "").trimmingCharacters(in: .whitespaces)
+        let helper = TVHelper()
+        helper.host = host
+        _ = try await helper.sleep(in: minutes)
+        return .result()
+    }
+}
+
 // These show up by themselves in the Shortcuts app, in Siri, and in the list of controls you can put on
 // the Lock Screen and in Control Center (pick "Shortcut", then one of these).
 struct TVShortcuts: AppShortcutsProvider {

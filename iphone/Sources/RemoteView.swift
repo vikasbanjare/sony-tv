@@ -404,6 +404,15 @@ struct RemoteView: View {
             Section {
                 Button { tv.press(.input) } label: { Label("Input", systemImage: "rectangle.on.rectangle") }
                 Button { tv.press(.options) } label: { Label("TV Options", systemImage: "slider.horizontal.3") }
+                Menu {
+                    ForEach([15, 30, 45, 60, 90, 120], id: \.self) { minutes in
+                        Button("\(minutes) minutes") { tv.setSleep(minutes) }
+                    }
+                    if tv.sleepMinutes > 0 { Button("Turn off timer", role: .destructive) { tv.setSleep(0) } }
+                } label: {
+                    Label(tv.sleepMinutes > 0 ? "Sleep timer · \(tv.sleepMinutes) min left" : "Sleep timer",
+                          systemImage: "moon.zzz")
+                }
                 if tv.canType {
                     Button { showKeyboard = true } label: { Label("Type on TV", systemImage: "keyboard") }
                 }

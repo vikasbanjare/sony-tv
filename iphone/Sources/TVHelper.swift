@@ -28,6 +28,16 @@ final class TVHelper {
         return answer.hasPrefix("ok")
     }
 
+    // Sleep timer kept on the TV: off after that many minutes (0 cancels). False from an older home screen.
+    func sleep(in minutes: Int) async throws -> Bool {
+        try await request("sleep \(minutes)", until: "\n").hasPrefix("ok")
+    }
+
+    // Minutes left on the TV's sleep timer (0: none).
+    func sleepLeft() async throws -> Int {
+        Int(try await request("sleep?", until: "\n").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
+
     // Asks the TV to flash its calibration colours (about 2.3 s, starting now) for Sync with TV.
     func flash() async throws -> Bool {
         try await request("flash", until: "\n").hasPrefix("ok")
