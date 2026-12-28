@@ -55,9 +55,15 @@ struct RemoteView: View {
                 .presentationDetents([.height(210)])
         }
         .task {
+            // For screenshots and tests: launch with "-startTab lights|mac" and "-skipSetup YES".
+            switch UserDefaults.standard.string(forKey: "startTab") {
+            case "lights": tab = .lights
+            case "mac": tab = .mac
+            default: break
+            }
             LocalNetwork.askPermission()
             await tv.connect()
-            if !tv.isSetUp { showSetup = true }
+            if !tv.isSetUp && !UserDefaults.standard.bool(forKey: "skipSetup") { showSetup = true }
         }
         .onChange(of: phase) { _, now in
             if now == .active { Task { await tv.connect() } }
