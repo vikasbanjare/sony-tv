@@ -6,14 +6,15 @@ enum Keychain {
     private static let service = "TVRemote"
     private static let account = "psk"
 
-    private static var base: [String: Any] {
+    private static func base(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
          kSecAttrAccount as String: account]
     }
 
-    static func load() -> String {
-        var query = base
+    // account: "psk" (the TV's key, the default) or another secret, such as "spotify".
+    static func load(_ account: String = account) -> String {
+        var query = base(account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
@@ -21,10 +22,10 @@ enum Keychain {
         return String(decoding: data, as: UTF8.self)
     }
 
-    static func save(_ value: String) {
-        SecItemDelete(base as CFDictionary)
+    static func save(_ value: String, _ account: String = account) {
+        SecItemDelete(base(account) as CFDictionary)
         guard !value.isEmpty else { return }
-        var item = base
+        var item = base(account)
         item[kSecValueData as String] = Data(value.utf8)
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         SecItemAdd(item as CFDictionary, nil)

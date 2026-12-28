@@ -30,6 +30,11 @@ final class MacLink: ObservableObject {
     @Published private(set) var apps: [MacApp] = []
     @Published private(set) var icons: [String: UIImage] = [:]
     @Published private(set) var playing: MacPlaying?
+    // The Mac's volume (0-100) and mute, as it reports them; and its clipboard when asked for.
+    @Published private(set) var volume: Int?
+    @Published private(set) var muted = false
+    @Published var clipboard: String?
+    private var volumeHold = Date.distantPast   // ignore reports for a moment after the slider moves
     private var asked: Set<String> = []
 
     private var browser: NWBrowser?
@@ -94,7 +99,7 @@ final class MacLink: ObservableObject {
             var tick = 0
             while !Task.isCancelled {
                 self?.send("hi")
-                if tick % 2 == 0 { self?.send("np") }
+                if tick % 2 == 0 { self?.send("np"); self?.send("vol") }
                 if tick % 3 == 0 { self?.send("apps") }
                 tick += 1
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -151,6 +156,18 @@ final class MacLink: ObservableObject {
             }
             return true
         }
+        if text.hasPrefix("vol") {
+            let f = text.split(separator: " ").dropFirst()
+            if Date() > volumeHold, let level = f.first.flatMap({ Int($0) }) {
+                volume = level
+                muted = f.dropFirst().first == "1"
+            }
+            return true
+        }
+        if text.hasPrefix("clip") {
+            clipboard = String(text.dropFirst(5)).removingPercentEncoding ?? ""
+            return true
+        }
         if text.hasPrefix("np\t") || text == "np" {
             let f = text.split(separator: "\t", omittingEmptySubsequences: false).dropFirst().map(String.init)
             let now = f.count >= 4 ? MacPlaying(app: f[0], title: f[1], artist: f[2], playing: f[3] == "playing") : nil
@@ -163,6 +180,21 @@ final class MacLink: ObservableObject {
     // MARK: Commands
 
     func openApp(_ bundle: String) { send("open " + bundle) }
+    func quitApp(_ bundle: String, force: Bool = false) { send((force ? "forcequit " : "quit ") + bundle); later { self.send("apps") } }
+    func hideApp(_ bundle: String) { send("hide " + bundle) }
+    func setVolume(_ level: Int) {
+        volume = level
+        muted = false
+        volumeHold = Date().addingTimeInterval(1.5)
+        send("setvol \(level)")
+    }
+    func sendClipboard(_ text: String) {
+        send("clip " + (text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? text))
+    }
+    func fetchClipboard() { clipboard = nil; send("getclip") }
+    private func later(_ run: @escaping @MainActor () -> Void) {
+        Task { try? await Task.sleep(nanoseconds: 700_000_000); run() }
+    }
     // Letters with modifiers held, e.g. ⌘ + "w" (flags as CGEventFlags' raw value).
     func chord(_ flags: UInt64, _ text: String) {
         send("km \(flags) " + (text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? text))

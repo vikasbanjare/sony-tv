@@ -15,12 +15,16 @@ struct MacView: View {
     @Environment(\.scenePhase) private var phase
     @State private var codeText = ""
     @State private var typing = false
-    @State private var typed = ""
+    @State private var skipStream = false   // the field was reset by code, not typed in
     @State private var hint: String?
     @State private var hintTask: Task<Void, Never>?
     @AppStorage("macPadUses") private var uses = 0
     // Sticky modifiers: tap ⌘ then a key (or type) to send ⌘+key; they let go after one use.
     @State private var mods: UInt64 = 0
+    @State private var live = ""          // the live keyboard's text: each change is typed on the Mac as it happens
+    @FocusState private var liveFocus: Bool
+    @State private var volumeDrag = 50
+    private static let fn: UInt64 = 1 << 23
     private static let cmd: UInt64 = 1 << 20, opt: UInt64 = 1 << 19, ctrl: UInt64 = 1 << 18, shift: UInt64 = 1 << 17
 
     var body: some View {
@@ -35,6 +39,7 @@ struct MacView: View {
                     .foregroundStyle(Look.mute(scheme))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if typing { liveKeyboard }
             if let now = mac.playing { playingStrip(now) }
             if !mac.apps.isEmpty { appRow }
             MacPad(link: mac, did: say)
@@ -55,14 +60,10 @@ struct MacView: View {
             if now == .active { mac.restart() }
             if now == .background { mac.stop() }
         }
-        .alert("Type on your Mac", isPresented: $typing) {
-            TextField("Text", text: $typed)
-            Button("Cancel", role: .cancel) { typed = "" }
-            Button(mods == 0 ? "Send" : "Send with \(modNames)") {
-                if mods == 0 { mac.type(typed) } else { mac.chord(mods, typed); mods = 0 }
-                typed = ""
-            }
-            Button("Send + Return") { mac.type(typed + "\n"); typed = ""; mods = 0 }
+        .onChange(of: mac.clipboard) { _, text in
+            guard let text else { return }
+            UIPasteboard.general.string = text
+            say(text.isEmpty ? "Mac clipboard is empty" : "Copied from Mac")
         }
     }
 
@@ -81,7 +82,10 @@ struct MacView: View {
                 }
             }
             Spacer()
-            SoftCircle(symbol: "keyboard", size: 48) { typing = true }
+            SoftCircle(symbol: "keyboard", size: 48, selected: typing) {
+                typing.toggle()
+                liveFocus = typing
+            }
                 .accessibilityLabel("Type on your Mac")
             Menu {
                 Button("Lock screen", systemImage: "lock") { mac.key("lock") }
@@ -96,6 +100,20 @@ struct MacView: View {
             }
             .accessibilityLabel("Lock, display off or sleep")
             Menu {
+                Section("Window") {
+                    Button("Fill screen", systemImage: "rectangle.inset.filled") { mac.keyCode(3, flags: Self.ctrl | Self.fn) }
+                    Button("Left half", systemImage: "rectangle.lefthalf.inset.filled") { mac.keyCode(123, flags: Self.ctrl | Self.fn) }
+                    Button("Right half", systemImage: "rectangle.righthalf.inset.filled") { mac.keyCode(124, flags: Self.ctrl | Self.fn) }
+                    Button("Centre", systemImage: "rectangle.center.inset.filled") { mac.keyCode(8, flags: Self.ctrl | Self.fn) }
+                    Button("Minimise  ⌘M", systemImage: "minus.rectangle") { mac.keyCode(46, flags: Self.cmd) }
+                    Button("Close window  ⌘W", systemImage: "xmark.rectangle") { mac.keyCode(13, flags: Self.cmd) }
+                }
+                Section("Clipboard") {
+                    Button("Send iPhone clipboard to Mac", systemImage: "arrow.up.doc.on.clipboard") {
+                        if let text = UIPasteboard.general.string { mac.sendClipboard(text); say("On the Mac's clipboard") }
+                    }
+                    Button("Copy Mac clipboard to iPhone", systemImage: "arrow.down.doc.on.clipboard") { mac.fetchClipboard() }
+                }
                 Button("Esc") { mac.key("esc") }
                 Button("Return") { mac.key("return") }
                 Button("Delete") { mac.key("delete") }
@@ -175,6 +193,48 @@ struct MacView: View {
         }
     }
 
+    // Types on the Mac as you type here: letters go as you press them, ⌫ deletes there too, Return presses Return.
+    // With ⌘ ⌥ ⌃ ⇧ held (the strip below), a letter goes as a shortcut instead.
+    private var liveKeyboard: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "keyboard").foregroundStyle(Look.green(scheme)).frame(width: 26)
+            TextField(mods == 0 ? "Type on your Mac" : "Press a key for \(modNames)", text: $live)
+                .focused($liveFocus)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.return)
+                .onSubmit {
+                    mac.key("return")
+                    skipStream = !live.isEmpty
+                    live = ""
+                    liveFocus = true
+                }
+                .onChange(of: live) { old, new in stream(from: old, to: new) }
+            Button("Done") { typing = false; liveFocus = false; skipStream = !live.isEmpty; live = "" }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Look.ink(scheme))
+        }
+        .font(.system(size: 15))
+        .padding(.horizontal, 12)
+        .frame(height: 48)
+        .glass(24)
+    }
+
+    private func stream(from old: String, to new: String) {
+        if skipStream { skipStream = false; return }
+        let common = zip(old, new).prefix { $0 == $1 }.count
+        for _ in 0..<(old.count - common) { mac.keyCode(51) }          // ⌫ for what was removed
+        let added = String(new.dropFirst(common))
+        guard !added.isEmpty else { return }
+        if mods != 0 {
+            mac.chord(mods, added)
+            mods = 0
+            DispatchQueue.main.async { skipStream = true; live = old }   // a shortcut isn't text: keep the field as it was
+        } else {
+            mac.type(added)
+        }
+    }
+
     // What Spotify or Music is playing on the Mac, with previous, play/pause and next.
     private func playingStrip(_ now: MacPlaying) -> some View {
         HStack(spacing: 10) {
@@ -231,6 +291,13 @@ struct MacView: View {
                     }
                     .buttonStyle(Pressable())
                     .accessibilityLabel(app.name)
+                    .contextMenu {
+                        Button("Hide \(app.name)", systemImage: "eye.slash") { mac.hideApp(app.bundle) }
+                        Button("Quit \(app.name)", systemImage: "xmark.circle") { mac.quitApp(app.bundle) }
+                        Button("Force quit", systemImage: "exclamationmark.octagon", role: .destructive) {
+                            mac.quitApp(app.bundle, force: true)
+                        }
+                    }
                 }
             }
             .padding(.vertical, 6)
@@ -319,7 +386,20 @@ struct MacView: View {
             }
             HStack(spacing: 12) {
                 RepeatKey(symbol: "speaker.wave.1.fill") { mac.key("voldown") }
-                Text("Mac volume").font(.system(size: 13)).foregroundStyle(Look.mute(scheme)).frame(maxWidth: .infinity)
+                if mac.volume != nil {
+                    VStack(spacing: 2) {
+                        Text(mac.muted ? "Muted" : "Mac volume \(volumeDrag)").font(.system(size: 11))
+                            .foregroundStyle(Look.mute(scheme)).monospacedDigit()
+                        DotMeter(value: $volumeDrag, range: 0...100, dot: 3, gap: 4, color: Look.ink(scheme)) {}
+                            .frame(height: 22)
+                            .onChange(of: volumeDrag) { _, now in if now != mac.volume { mac.setVolume(now) } }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .onChange(of: mac.volume) { _, now in if let now, now != volumeDrag { volumeDrag = now } }
+                    .onAppear { volumeDrag = mac.volume ?? 50 }
+                } else {
+                    Text("Mac volume").font(.system(size: 13)).foregroundStyle(Look.mute(scheme)).frame(maxWidth: .infinity)
+                }
                 RepeatKey(symbol: "speaker.wave.3.fill") { mac.key("volup") }
             }
             .padding(6)

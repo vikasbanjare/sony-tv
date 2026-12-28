@@ -44,6 +44,7 @@ struct LightsView: View {
                 VStack(spacing: 14) {
                     topRow
                     if !bus.lights.isEmpty { moments }
+                    SpotifyStrip()
                     if !bus.rooms.isEmpty { roomRow }
                     if !bus.lights.isEmpty { brightnessRow }
                     if !bus.lights.isEmpty { scenes }

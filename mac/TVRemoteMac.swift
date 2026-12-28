@@ -327,6 +327,30 @@ func activate(_ bundle: String) {
     NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.activate(options: [.activateAllWindows])
 }
 
+// The Mac's sound: "level muted" (0-100, 0/1). Standard additions: no permission needed.
+func volumeState() -> String {
+    var error: NSDictionary?
+    let script = "set v to get volume settings\nreturn ((output volume of v) as string) & \" \" & ((output muted of v) as string)"
+    let text = NSAppleScript(source: script)?.executeAndReturnError(&error).stringValue ?? ""
+    let parts = text.split(separator: " ")
+    guard parts.count == 2 else { return "" }
+    return "\(parts[0]) \(parts[1] == "true" ? 1 : 0)"
+}
+
+func setVolume(_ level: Int) {
+    var error: NSDictionary?
+    NSAppleScript(source: "set volume output volume \(max(0, min(100, level))) without output muted")?.executeAndReturnError(&error)
+}
+
+func quitApp(_ bundle: String, force: Bool) {
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { return }
+    _ = force ? app.forceTerminate() : app.terminate()
+}
+
+func hideApp(_ bundle: String) {
+    NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first?.hide()
+}
+
 // What Spotify or Music is playing: "app <tab> title <tab> artist <tab> playing|paused", or empty.
 // macOS asks once on the Mac whether TV Remote Helper may read each of them.
 func nowPlaying() -> String {
@@ -376,6 +400,13 @@ func handle(_ text: String) -> Bool {
         let bits = rest.split(separator: " ", maxSplits: 1).map(String.init)
         if bits.count == 2, let flags = UInt64(bits[0]) { Keys.chord(flags, bits[1].removingPercentEncoding ?? bits[1]) }
     case "open": activate(rest)
+    case "quit": quitApp(rest, force: false)
+    case "forcequit": quitApp(rest, force: true)
+    case "hide": hideApp(rest)
+    case "setvol" where numbers.count == 1: setVolume(Int(numbers[0]))
+    case "clip":   // "clip <text, percent-encoded>": put it on the Mac's clipboard
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(rest.removingPercentEncoding ?? rest, forType: .string)
     default: break
     }
     return true
@@ -402,6 +433,16 @@ listener.newConnectionHandler = { connection in
                 case "apps" where ok: answer = "apps\n" + runningApps()
                 case "icon" where ok && words.count > 2: answer = appIcon(words[2]).map { "icon \(words[2]) \($0)" }
                 case "np" where ok: answer = "np\t" + nowPlaying()
+                case "vol" where ok: answer = "vol " + volumeState()
+                case "getclip" where ok:
+                    // As much as fits in one packet (macOS caps one at 9 KB).
+                    var text = String((NSPasteboard.general.string(forType: .string) ?? "").prefix(3000))
+                    var coded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+                    while coded.count > 8_500 {
+                        text = String(text.prefix(text.count * 3 / 4))
+                        coded = text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+                    }
+                    answer = "clip " + coded
                 default: break
                 }
                 if let answer { connection.send(content: Data(answer.utf8), completion: .idempotent) }
