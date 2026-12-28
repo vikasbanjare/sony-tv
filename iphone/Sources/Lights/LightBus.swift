@@ -155,8 +155,15 @@ final class LightBus: ObservableObject {
             return
         }
         async let wizFound = wiz.discover(hosts)
-        async let yeeFound = YeelightLink.discover(hosts)
-        let (wizzes, yees) = await (wizFound, yeeFound)
+        async let yeeFound = YeelightLink.probe(hosts)
+        let (wizzes, yeeProbe) = await (wizFound, yeeFound)
+        let yees = yeeProbe.lights
+        // Saved "lamps" that turned out to be some other device with the same port open: not lights, drop them.
+        let notLights = Set(yeeProbe.notLights)
+        if lights.contains(where: { $0.kind == .yeelight && notLights.contains($0.ip) }) {
+            lights.removeAll { $0.kind == .yeelight && notLights.contains($0.ip) }
+            save()
+        }
         let found = wizzes.count + yees.count
         guard found > 0 else {
             scanning = false
@@ -779,36 +786,49 @@ final class YeelightLink {
         return fresh
     }
 
-    // A Yeelight answers on TCP 55443 once LAN Control is on. Every address is tried at once.
+    // A Yeelight answers on TCP 55443 once LAN Control is on. Every address is tried at once. A device that
+    // only has the port open isn't enough: it has to answer a get_prop with a Yeelight reply. Those that
+    // have the port open but answer something else are returned as "not lights", so a saved one is dropped.
     nonisolated static func discover(_ hosts: [String]) async -> [String] {
-        await withTaskGroup(of: String?.self) { group in
-            for ip in hosts { group.addTask { await answers(ip) ? ip : nil } }
-            var found: [String] = []
-            for await ip in group { if let ip { found.append(ip) } }
-            return found
+        await probe(hosts).lights
+    }
+
+    nonisolated static func probe(_ hosts: [String]) async -> (lights: [String], notLights: [String]) {
+        await withTaskGroup(of: (String, Bool?).self) { group in
+            for ip in hosts { group.addTask { (ip, await answers(ip)) } }
+            var lights: [String] = [], others: [String] = []
+            for await (ip, result) in group {
+                if result == true { lights.append(ip) } else if result == false { others.append(ip) }
+            }
+            return (lights, others)
         }
     }
 
-    nonisolated private static func answers(_ ip: String) async -> Bool {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+    // true: a Yeelight; false: something else has the port open; nil: nothing there.
+    nonisolated private static func answers(_ ip: String) async -> Bool? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool?, Never>) in
             let tcp = NWProtocolTCP.Options()
             tcp.connectionTimeout = 2
             let probe = NWConnection(host: NWEndpoint.Host(ip), port: 55443, using: NWParameters(tls: nil, tcp: tcp))
             let once = Once()
+            func finish(_ value: Bool?) { if once.take() { probe.cancel(); continuation.resume(returning: value) } }
             probe.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    if once.take() { probe.cancel(); continuation.resume(returning: true) }
+                    let ask = #"{"id":1,"method":"get_prop","params":["power"]}"# + "\r\n"
+                    probe.send(content: Data(ask.utf8), completion: .contentProcessed { _ in })
+                    probe.receive(minimumIncompleteLength: 1, maximumLength: 2048) { data, _, _, _ in
+                        let text = data.map { String(decoding: $0, as: UTF8.self) } ?? ""
+                        finish(text.contains("\"result\"") || text.contains("\"error\"") && text.contains("\"id\""))
+                    }
                 case .failed, .waiting:
-                    if once.take() { probe.cancel(); continuation.resume(returning: false) }
+                    finish(nil)
                 default:
                     break
                 }
             }
             probe.start(queue: .global())
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2.5) {
-                if once.take() { probe.cancel(); continuation.resume(returning: false) }
-            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) { finish(nil) }
         }
     }
 }
