@@ -39,11 +39,11 @@ final class SimpleIP {
     }
 
     // Asks the TV something ("E") and returns the 16-character answer.
-    func enquire(_ command: String) async throws -> String {
+    func enquire(_ command: String, _ parameter: String = String(repeating: "#", count: 16)) async throws -> String {
         let connection = try await open()
         nextID += 1
         let id = nextID
-        let message = "*SE" + command + String(repeating: "#", count: 16) + "\n"
+        let message = "*SE" + command + parameter + "\n"
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             self.expire(id)

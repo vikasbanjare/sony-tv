@@ -60,6 +60,8 @@ final class LightBus: ObservableObject {
     @Published private(set) var place = "Home"
     @Published private(set) var scanning = false
     @Published private(set) var message: String?
+    // Lamps still called by their serial ("WiZ light B05F"): each is blinked and named in turn (only lamps that answered the scan).
+    @Published private(set) var toName: [Light] = []
 
     private let wiz = WizSocket()
     private var yeelights: [String: YeelightLink] = [:]
@@ -199,9 +201,24 @@ final class LightBus: ObservableObject {
         }
         lights = all.sorted { $0.name < $1.name }
         save()
+        let asked = Set(UserDefaults.standard.stringArray(forKey: "lampsAsked") ?? [])
+        toName = lights.filter { lamp in
+            (lamp.name.hasPrefix("WiZ light ") || lamp.name.hasPrefix("Mi light ")) && !asked.contains(lamp.mac ?? lamp.id)
+                && answered(lamp)
+        }
         scanning = false
         message = moved ?? (added == 0 ? "All \(found) light\(found == 1 ? "" : "s") answered."
                                        : "Found \(added) new light\(added == 1 ? "" : "s").")
+    }
+
+    // Names the lamp being asked about (nil: skip it, and don't ask again), then blinks the next one.
+    func nameNext(_ name: String?) {
+        guard let lamp = toName.first else { return }
+        if let name { rename(lamp, name) }
+        var asked = UserDefaults.standard.stringArray(forKey: "lampsAsked") ?? []
+        asked.append(lamp.mac ?? lamp.id)
+        UserDefaults.standard.set(asked, forKey: "lampsAsked")
+        toName.removeFirst()
     }
 
     func forget(_ light: Light) {

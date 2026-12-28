@@ -8,6 +8,8 @@ import UIKit
 struct LightsView: View {
     // false when it is a tab: no back button.
     var showsBack = true
+    // false while another tab is showing: questions wait until the Lights tab is open.
+    var active = true
     @StateObject private var bus = LightBus()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
@@ -23,6 +25,7 @@ struct LightsView: View {
     @State private var controlling: LampRef?
     @State private var naming: PlaceNaming?
     @State private var placeName = ""
+    @State private var lampName = ""
     @Environment(\.scenePhase) private var phase
 
     private enum PlaceNaming: Identifiable { case new, rename; var id: Self { self } }
@@ -78,6 +81,21 @@ struct LightsView: View {
             }
         } message: {
             Text(naming == .rename ? "" : "Join that place's Wi-Fi first. Its lights are kept apart from yours.")
+        }
+        .onChange(of: active ? bus.toName.first?.id : nil, initial: true) { _, id in
+            if id != nil, let lamp = bus.toName.first { bus.blink(lamp) }
+        }
+        .alert("Which lamp is blinking?", isPresented: Binding(
+            get: { active && naming == nil && bus.toName.first != nil }, set: { _ in })) {
+            TextField("e.g. Sofa lamp", text: $lampName)
+            Button("Skip", role: .cancel) { bus.nameNext(nil); lampName = "" }
+            Button("Save") {
+                let name = lampName.trimmingCharacters(in: .whitespaces)
+                bus.nameNext(name.isEmpty ? nil : name)
+                lampName = ""
+            }
+        } message: {
+            Text("\(bus.toName.first?.name ?? "A lamp") is blinking now. Give it a name you'll recognise.")
         }
         .fullScreenCover(isPresented: $syncing) { SyncView(bus: bus) }
         .sheet(item: $calibrating) { light in CalibrateView(light: light, bus: bus) }

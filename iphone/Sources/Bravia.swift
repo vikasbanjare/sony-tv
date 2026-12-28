@@ -57,6 +57,14 @@ final class Bravia: ObservableObject {
     // The TV's volume (0-100) and mute, as the TV reports them; nil until it has answered.
     @Published private(set) var volume: Int?
     @Published private(set) var muted = false
+    // Looking for the TV on this Wi-Fi; and, when it doesn't answer, the one thing to do about it.
+    @Published private(set) var searching = false
+    @Published private(set) var fix: TVFix?
+    // HDMI inputs (named by the TV when it has the key) and which one is showing; picture modes (needs the key).
+    @Published private(set) var inputs: [TVInput] = (1...4).map { TVInput(port: $0) }
+    @Published private(set) var input: Int?
+    @Published private(set) var pictureModes: [String] = []
+    @Published private(set) var pictureMode: String?
 
     private let ssip = SimpleIP()
     private let helper = TVHelper()
@@ -81,6 +89,7 @@ final class Bravia: ObservableObject {
             case "POWR": self.state = value.hasSuffix("1") ? .on : .standby
             case "VOLU": if let level = Int(value) { self.volume = level }
             case "AMUT": self.muted = value.hasSuffix("1")
+            case "INPT": self.input = Self.hdmiPort(value)
             default: break
             }
         }
@@ -90,20 +99,142 @@ final class Bravia: ObservableObject {
     var isSetUp: Bool { !address.isEmpty }
     var canType: Bool { !psk.isEmpty }
 
-    // Checks the TV answers and whether it's on, then which of the main apps it has.
-    func connect() async {
-        guard isSetUp else { state = .needsSetup; return }
+    // Checks the TV answers and whether it's on, then which of the main apps it has. If it doesn't answer, looks
+    // for it: first the TV saved for this Wi-Fi, then every address on it (a friend's place, or a new address).
+    func connect(searchIfLost: Bool = true) async {
+        if !isSetUp, searchIfLost { await locate(); if isSetUp { return } }
+        guard isSetUp else { state = .needsSetup; fix = .search; return }
         if state != .on && state != .standby { state = .connecting }
         do {
             let power = try await ssip.enquire("POWR")
             state = power.hasSuffix("1") ? .on : .standby
+            fix = nil
         } catch {
+            if let error = error as? NWError, case .posix(let code) = error, code == .ECONNREFUSED {
+                state = .failed(message(error)); fix = .setup; return
+            }
+            if searchIfLost, await locate() { return }
             state = .failed(message(error))
+            fix = savedMAC != nil && TVFinder.network() == savedNetwork ? .wake : .search
             return
         }
+        remember()
         if let level = try? await ssip.enquire("VOLU"), let number = Int(level) { volume = number }
         if let mute = try? await ssip.enquire("AMUT") { muted = mute.hasSuffix("1") }
+        if let current = try? await ssip.enquire("INPT") { input = Self.hdmiPort(current) }
+        if savedMAC == nil || savedNetwork != TVFinder.network() { await learnMAC() }
         Task { await self.loadApps() }
+        Task { await self.loadInputsAndPicture() }
+    }
+
+    // Looks for the TV: the one saved for this Wi-Fi, else any Sony TV on it. True when one answered.
+    @discardableResult
+    func locate() async -> Bool {
+        guard !searching else { return false }
+        searching = true
+        defer { searching = false }
+        var candidates: [String] = []
+        if let network = TVFinder.network(), let saved = Self.tvByNetwork[network], saved != address { candidates.append(saved) }
+        for ip in candidates where await TVFinder.find(among: [ip]).isEmpty == false {
+            host = ip
+            await connect(searchIfLost: false)
+            return state == .on || state == .standby
+        }
+        let found = await TVFinder.find()
+        guard let ip = found.first(where: { $0 == address }) ?? found.first else { return false }
+        host = ip
+        await connect(searchIfLost: false)
+        return state == .on || state == .standby
+    }
+
+    // Wakes a TV in deep standby (its control is off then): Wake-on-LAN, then waits for it and turns it on.
+    func wake() {
+        guard let mac = savedMAC else { Task { await connect() }; return }
+        state = .connecting
+        fix = nil
+        Task {
+            for attempt in 0..<12 {
+                if attempt % 3 == 0 { TVFinder.wake(mac: mac, ip: address) }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                ssip.close(BraviaError.noAnswer)
+                if (try? await ssip.enquire("POWR")) != nil {
+                    try? await ssip.control("POWR", "0000000000000001")
+                    await connect(searchIfLost: false)
+                    return
+                }
+            }
+            state = .failed("The TV didn't wake up. On the TV, turn on Remote start (Settings → Network & Internet → "
+                            + "Remote start) so it can be woken over Wi-Fi.")
+            fix = .search
+        }
+    }
+
+    func setInput(_ port: Int) {
+        input = port
+        enqueue { try await self.ssip.control("INPT", String(format: "%08d%08d", 1, port)) }
+    }
+
+    func setPictureMode(_ mode: String) {
+        pictureMode = mode
+        enqueue {
+            _ = try await self.call("video", "setPictureQualitySettings",
+                                    params: [["settings": [["target": "pictureMode", "value": mode]]]])
+        }
+    }
+
+    // MARK: Which TV, on which Wi-Fi
+
+    private static var tvByNetwork: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "tvByNetwork") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "tvByNetwork") }
+    }
+    private var savedMAC: String? { UserDefaults.standard.string(forKey: "tvMAC.\(address)") }
+    private var savedNetwork: String? { UserDefaults.standard.string(forKey: "tvNetwork.\(address)") }
+
+    private func remember() {
+        guard let network = TVFinder.network() else { return }
+        Self.tvByNetwork[network] = address
+        UserDefaults.standard.set(network, forKey: "tvNetwork.\(address)")
+    }
+
+    // The TV's MAC address, for waking it later. Simple IP answers it for wired (eth0) or Wi-Fi (wlan0).
+    private func learnMAC() async {
+        for interface in ["wlan0", "eth0"] {
+            let parameter = interface + String(repeating: "#", count: 16 - interface.count)
+            guard let answer = try? await ssip.enquire("MADR", parameter) else { continue }
+            let hex = answer.lowercased().filter(\.isHexDigit)
+            if hex.count >= 12, hex.prefix(12) != "000000000000" {
+                UserDefaults.standard.set(String(hex.prefix(12)), forKey: "tvMAC.\(address)")
+                return
+            }
+        }
+    }
+
+    // "0000000100000002" → HDMI 2; anything that isn't HDMI → nil.
+    private static func hdmiPort(_ value: String) -> Int? {
+        guard value.count == 16, Int(value.prefix(8)) == 1 else { return nil }
+        return Int(value.suffix(8))
+    }
+
+    // With the key: the names the TV gives its inputs, and its picture modes.
+    private func loadInputsAndPicture() async {
+        guard canType else { return }
+        if let result = try? await call("avContent", "getCurrentExternalInputsStatus", version: "1.1") as? [Any],
+           let rows = result.first as? [[String: Any]] {
+            var list: [TVInput] = []
+            for row in rows {
+                guard let uri = row["uri"] as? String, uri.contains("hdmi"),
+                      let port = uri.split(separator: "=").last.flatMap({ Int($0) }) else { continue }
+                let label = (row["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                list.append(TVInput(port: port, label: label, connected: row["connection"] as? Bool ?? true))
+            }
+            if !list.isEmpty { inputs = list.sorted { $0.port < $1.port } }
+        }
+        if let result = try? await call("video", "getPictureQualitySettings", params: [["target": "pictureMode"]]) as? [Any],
+           let rows = result.first as? [[String: Any]], let row = rows.first {
+            pictureMode = row["currentValue"] as? String
+            pictureModes = (row["candidate"] as? [[String: Any]] ?? []).compactMap { $0["value"] as? String }
+        }
     }
 
     // When the app goes to the background: drop the connection; it reconnects on the next press.
@@ -157,8 +288,10 @@ final class Bravia: ObservableObject {
         UserDefaults.standard.set(playing, forKey: "playing")
     }
 
-    // Off goes to standby. On works from standby when the TV keeps its network on (Remote start).
+    // Off goes to standby. On works from standby when the TV keeps its network on (Remote start); from deep
+    // standby (it doesn't answer at all) it's woken over Wi-Fi first.
     func power() {
+        if case .failed = state, fix == .wake { wake(); return }
         let turnOn = state != .on
         enqueue {
             try await self.ssip.control("POWR", turnOn ? "0000000000000001" : "0000000000000000")
@@ -176,7 +309,7 @@ final class Bravia: ObservableObject {
                 }
             } catch {
                 show("The TV's home screen didn't answer, so apps can't open yet. Update it from the Mac: "
-                     + "cd ~/sony-tv && git pull && sh build.sh && sh install.sh 192.168.1.50")
+                     + "cd ~/sony-tv && git pull && sh build.sh && sh install.sh " + address)
             }
         }
     }
@@ -209,6 +342,7 @@ final class Bravia: ObservableObject {
                 if case .failed = self.state { self.state = .on }
             } catch {
                 self.state = .failed(self.message(error))
+                if self.fix == nil { self.fix = .search }
             }
         }
     }
@@ -220,8 +354,7 @@ final class Bravia: ObservableObject {
                 + "(Settings → Network & Internet → Home network → IP control)."
         }
         if error is NWError || error is URLError {
-            return "Can't reach the TV at \(address). Is the TV on, is this iPhone on the same Wi-Fi, and is Local "
-                + "Network on for TV Remote (Settings → Privacy & Security → Local Network)?"
+            return LocalNet.wifiAddress() == nil ? "This iPhone isn't on Wi-Fi." : "The TV isn't answering on this Wi-Fi."
         }
         return error.localizedDescription
     }
@@ -263,7 +396,7 @@ final class Bravia: ObservableObject {
             if !appsWarned {
                 appsWarned = true
                 show("Couldn't get the list of apps from the TV, so only the main ones show. Update the TV's home screen "
-                     + "from the Mac: cd ~/sony-tv && git pull && sh build.sh && sh install.sh 192.168.1.50")
+                     + "from the Mac: cd ~/sony-tv && git pull && sh build.sh && sh install.sh " + address)
             }
             return
         }

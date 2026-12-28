@@ -33,7 +33,7 @@ struct RemoteView: View {
                         .opacity(tab == .remote ? 1 : 0)
                         .allowsHitTesting(tab == .remote)
                         .accessibilityHidden(tab != .remote)
-                    LightsView(showsBack: false)
+                    LightsView(showsBack: false, active: tab == .lights)
                         .opacity(tab == .lights ? 1 : 0)
                         .allowsHitTesting(tab == .lights)
                         .accessibilityHidden(tab != .lights)
@@ -109,12 +109,8 @@ struct RemoteView: View {
         ZStack {
             VStack(spacing: 12) {
                 header
-                if case .failed(let text) = tv.state {
-                    Text(text)
-                        .font(.footnote)
-                        .foregroundStyle(Look.mute(scheme))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+                if let banner = statusBanner { banner }
+                if tv.state == .on { inputRow }
                 if !rowApps.isEmpty { appsRow }
                 Clickpad(status: padStatus, flash: flash, send: { tv.press($0) }, did: say)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -180,8 +176,90 @@ struct RemoteView: View {
         case .standby: return "Standby"
         case .connecting: return "Connecting"
         case .needsSetup: return "Set up"
-        case .failed: return "Offline"
+        case .failed: return tv.fix == .wake ? "Asleep" : "Offline"
         }
+    }
+
+    // When the TV isn't answering: what's wrong in a few words, and the one button that fixes it.
+    private var statusBanner: AnyView? {
+        let text: String, action: String?, run: () -> Void
+        if tv.searching {
+            text = "Looking for your TV on this Wi-Fi…"; action = nil; run = {}
+        } else if case .failed(let why) = tv.state {
+            text = why
+            switch tv.fix {
+            case .wake: action = "Wake TV"; run = { tv.wake() }
+            case .setup: action = "Set up"; run = { showSetup = true }
+            default: action = "Search again"; run = { Task { await tv.connect() } }
+            }
+        } else if tv.state == .needsSetup {
+            text = "No TV found on this Wi-Fi yet."; action = "Search"; run = { Task { await tv.connect() } }
+        } else {
+            return nil
+        }
+        return AnyView(HStack(spacing: 10) {
+            if tv.searching { ProgressView().controlSize(.small) }
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(Look.ink(scheme))
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let action {
+                Button(action) { haptic(); run() }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.black.opacity(0.85))
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(Capsule().fill(Look.green(scheme)))
+                    .buttonStyle(.plain)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .frame(minHeight: 46)
+        .background(RoundedRectangle(cornerRadius: 23, style: .continuous).fill(Look.ink(scheme).opacity(0.07)))
+        .transition(.opacity))
+    }
+
+    // HDMI inputs, with the TV's own names when it gives them; then picture modes when the TV shares them.
+    private var inputRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(tv.inputs.filter { $0.connected || $0.port == tv.input }) { input in
+                    pill(input.title, on: tv.input == input.port) { tv.setInput(input.port); say(input.title) }
+                }
+                if !tv.pictureModes.isEmpty {
+                    Rectangle().fill(Look.mute(scheme).opacity(0.3)).frame(width: 1, height: 18)
+                    ForEach(tv.pictureModes, id: \.self) { mode in
+                        pill(modeName(mode), on: tv.pictureMode == mode) { tv.setPictureMode(mode); say(modeName(mode)) }
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+        .scrollIndicators(.hidden)
+        .frame(height: 34)
+    }
+
+    private func pill(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button { haptic(); action() } label: {
+            Text(title)
+                .font(.system(size: 13, weight: on ? .semibold : .regular))
+                .foregroundStyle(on ? Color.black.opacity(0.85) : Look.ink(scheme))
+                .padding(.horizontal, 13)
+                .frame(height: 32)
+                .background(Capsule().fill(on ? Look.ink(scheme) : Look.ink(scheme).opacity(0.07)))
+                .overlay(Capsule().strokeBorder(Look.ink(scheme).opacity(on ? 0 : 0.1), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // "dolbyVisionBright" → "Dolby vision bright".
+    private func modeName(_ mode: String) -> String {
+        let spaced = mode.replacingOccurrences(of: "([a-z])([A-Z])", with: "$1 $2", options: .regularExpression)
+        return spaced.prefix(1).uppercased() + spaced.dropFirst().lowercased()
     }
 
     // The line at the top of the pad when you're not touching it.
@@ -191,7 +269,7 @@ struct RemoteView: View {
         case .standby: return "TV in standby"
         case .connecting: return "Connecting…"
         case .needsSetup: return "Set up your TV"
-        case .failed: return "Can't reach the TV"
+        case .failed: return tv.fix == .wake ? "TV asleep · tap Wake TV" : "TV not found"
         }
     }
 
