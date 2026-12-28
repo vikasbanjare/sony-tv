@@ -29,7 +29,14 @@ if [ ! -x "$BIN" ] || [ "$(cat "$DIR/source.sum" 2>/dev/null)" != "$SUM" ]; then
   <key>LSMinimumSystemVersion</key><string>13.0</string>
 </dict></plist>
 EOF
-  codesign -s - -f --deep "$APP" >/dev/null 2>&1 || true
+  # Signed with your Apple Development certificate (the one Xcode uses for the iPhone app), macOS keeps the
+  # helper's permissions across rebuilds. Without one, it falls back to an ad-hoc signature, which loses them.
+  if codesign -s "${SIGN:-Apple Development}" -f --deep "$APP" 2>/dev/null; then
+    echo "Signed with your Apple Development certificate."
+  else
+    codesign -s - -f --deep "$APP" >/dev/null 2>&1 || true
+    echo "No Apple Development certificate found: signed ad-hoc (permission must be re-added after each rebuild)."
+  fi
   echo "$SUM" > "$DIR/source.sum"
   NEW=1
 fi
